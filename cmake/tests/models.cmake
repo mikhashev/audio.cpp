@@ -237,6 +237,16 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
         tests/unittests/test_crisperwhisper_transcript_alignment.cpp)
     add_engine_test(crisperwhisper_longform_test
         tests/unittests/test_crisperwhisper_longform.cpp)
+    # language=auto on the Whisper large-v3-turbo package; skips without the checkpoint.
+    add_engine_test(crisperwhisper_language_auto_session_test
+        tests/crisperwhisper/test_language_auto_session.cpp)
+    target_compile_definitions(crisperwhisper_language_auto_session_test PRIVATE
+        ENGINE_REPO_ROOT="${CMAKE_CURRENT_SOURCE_DIR}"
+    )
+    set_tests_properties(crisperwhisper_language_auto_session_test PROPERTIES
+        SKIP_RETURN_CODE 125
+        TIMEOUT 600
+    )
 endif()
 
 # decoder_packed_projection

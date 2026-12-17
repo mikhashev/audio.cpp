@@ -29,6 +29,9 @@ struct CrisperWhisperAssets {
     std::vector<int32_t> suppress;
     std::vector<bool> control_tokens;
     std::vector<std::pair<int64_t, int64_t>> alignment_heads;
+    // Language tokens for language=auto, as (code, token id) in token-id order: generation_config lang_to_id, or
+    // without it the <|xx|> tokens between <|startoftranscript|> and <|translate|>, as openai/whisper lays them out.
+    std::vector<std::pair<std::string, int32_t>> languages;
 
     std::vector<int32_t> prompt(const std::string & language, const std::string & mode,
                                 const std::string & context = {}, const std::string & transcript = {}) const;
@@ -56,6 +59,17 @@ struct CrisperWhisperDecodeResult {
     bool reached_eos = false;
     double stop_probability = -1.0;
 };
+
+struct CrisperWhisperLanguageGuess {
+    std::string code;
+    int32_t token = -1;
+    double probability = 0.0;  // softmax over the language tokens only
+};
+
+// language=auto: the most likely of `languages` in the logits of the decoder step after <|startoftranscript|>, as
+// openai/whisper detect_language. Other tokens do not compete; a tie goes to the first listed language.
+CrisperWhisperLanguageGuess select_language(const std::vector<float> & logits,
+    const std::vector<std::pair<std::string, int32_t>> & languages);
 
 std::vector<CrisperWhisperWord> align_words(const CrisperWhisperAssets & assets,
     const CrisperWhisperDecodeResult & decoded, const std::string & language);
@@ -109,15 +123,23 @@ public:
         const std::vector<int32_t> & prompt, int64_t max_tokens,
         const std::string & language, double recovery_tail_sec = 0.0,
         const std::vector<int32_t> & sibling_prompt = {});
+    // Logits of the decoder step after `prefix` on `samples` (at most 30 seconds). The encoder output is left for the
+    // next transcribe() call: if that call gets the same samples, it skips the encoder.
+    std::vector<float> next_token_logits(const std::vector<float> & samples, const std::vector<int32_t> & prefix);
 
 private:
     struct Graphs;
+    Graphs & graphs();
+    std::vector<float> padded_input(const std::vector<float> & samples) const;
     const CrisperWhisperAssets & assets_;
     const CrisperWhisperWeights & weights_;
     core::ExecutionContext & execution_;
     core::AttentionPreference encoder_attention_;
     audio::WhisperLogMelExtractor frontend_;
     std::unique_ptr<Graphs> graphs_;
+    // Padded input and features of the encoder pass next_token_logits() ran; empty when transcribe() ran last.
+    std::vector<float> encoded_input_;
+    audio::WhisperLogMelFeatures encoded_features_;
 };
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_crisperwhisper_loader();

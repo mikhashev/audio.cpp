@@ -1,6 +1,10 @@
 #include "engine/models/crisperwhisper/model.h"
 #include "engine/framework/model_spec/package.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 
 namespace engine::models::crisperwhisper {
@@ -61,7 +65,66 @@ std::shared_ptr<const CrisperWhisperAssets> load_assets(const std::filesystem::p
     if (out->alignment_heads.empty()) {
         throw std::runtime_error("CrisperWhisper alignment heads are missing");
     }
+    const auto language_code = [](const std::string & token) -> std::optional<std::string> {
+        if (token.size() <= 4 || token.compare(0, 2, "<|") != 0 || token.compare(token.size() - 2, 2, "|>") != 0) {
+            return std::nullopt;
+        }
+        return token.substr(2, token.size() - 4);
+    };
+    if (const auto * map = generation.find("lang_to_id"); map != nullptr && map->is_object()) {
+        for (const auto & [token, id] : map->as_object()) {
+            const auto code = language_code(token);
+            if (code && id.is_number() && id.as_i64() >= 0 && id.as_i64() < out->vocabulary_size) {
+                out->languages.emplace_back(*code, static_cast<int32_t>(id.as_i64()));
+            }
+        }
+    }
+    if (out->languages.empty()) {
+        const auto start = out->tokenizer->find_token_id("<|startoftranscript|>");
+        const auto translate = out->tokenizer->find_token_id("<|translate|>");
+        if (start && translate) {
+            for (int32_t id = *start + 1; id < *translate; ++id) {
+                if (const auto code = language_code(out->tokenizer->decode({id}, false))) {
+                    out->languages.emplace_back(*code, id);
+                }
+            }
+        }
+    }
+    std::sort(out->languages.begin(), out->languages.end(),
+        [](const auto & a, const auto & b) { return a.second < b.second; });
     return out;
+}
+
+CrisperWhisperLanguageGuess select_language(const std::vector<float> & logits,
+    const std::vector<std::pair<std::string, int32_t>> & languages) {
+    if (languages.empty()) {
+        throw std::runtime_error("CrisperWhisper language=auto requires a checkpoint with language tokens");
+    }
+    size_t best = languages.size();
+    for (size_t i = 0; i < languages.size(); ++i) {
+        const auto id = languages[i].second;
+        if (id < 0 || static_cast<size_t>(id) >= logits.size()) {
+            throw std::runtime_error("CrisperWhisper language token is outside the vocabulary");
+        }
+        const float logit = logits[static_cast<size_t>(id)];
+        // -inf is a suppressed language; NaN and +inf are refused (+inf would make the probability NaN).
+        if (std::isnan(logit) || logit == std::numeric_limits<float>::infinity()) {
+            throw std::runtime_error("CrisperWhisper decoder returned non-finite language logits");
+        }
+        if (logit > -std::numeric_limits<float>::infinity() &&
+            (best == languages.size() || logit > logits[static_cast<size_t>(languages[best].second)])) {
+            best = i;
+        }
+    }
+    if (best == languages.size()) {
+        throw std::runtime_error("CrisperWhisper decoder suppressed every language token");
+    }
+    const double top = logits[static_cast<size_t>(languages[best].second)];
+    double sum = 0.0;
+    for (const auto & language : languages) {
+        sum += std::exp(static_cast<double>(logits[static_cast<size_t>(language.second)]) - top);
+    }
+    return {languages[best].first, languages[best].second, 1.0 / sum};
 }
 
 std::string CrisperWhisperAssets::decode_text(const std::vector<int32_t> & tokens) const {

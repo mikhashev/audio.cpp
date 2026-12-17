@@ -102,6 +102,9 @@ if (crisperwhisper IN_LIST AUDIOCPP_LINKED_MODELS)
     # Encoder flash attention: option resolution and the same output as explicit attention
     add_engine_test(crisperwhisper_encoder_attention_test
         tests/unittests/test_crisperwhisper_encoder_attention.cpp)
+    # language=auto: language-token selection from synthetic decoder logits
+    add_engine_test(crisperwhisper_language_selection_test
+        tests/crisperwhisper/test_language_selection.cpp)
 endif()
 
 # ctc_host_decoder

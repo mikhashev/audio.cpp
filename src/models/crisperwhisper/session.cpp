@@ -204,11 +204,39 @@ private:
             }
         }
         single_window_ = !seek_ && chunks_.size() == 1;
+        if (language_ == "auto") {
+            detect_language();
+        }
         result_.text_output = runtime::Transcript{"", language_};
         started_ = true;
         trace(debug::LogLevel::Info, "crisperwhisper", "language=" + language_ + " mode=" + transcription_mode_ +
             " windows=" + (seek_ ? std::string("seek") : std::to_string(chunks_.size())) +
             " max_tokens=" + std::to_string(max_tokens_));
+    }
+    // language=auto: one decoder step after <|startoftranscript|> on the first 30 seconds (the encoder's audio
+    // context), as openai/whisper detect_language; the recording is then transcribed in the language found. The
+    // prefix is the first window's prompt up to <|startoftranscript|> (CrisperWhisper mode tokens included). When the
+    // first window is the same audio, its transcription reuses this encoder pass.
+    void detect_language() {
+        const auto started = std::chrono::steady_clock::now();
+        if (assets_->languages.empty()) {
+            throw std::runtime_error("CrisperWhisper language=auto requires a checkpoint with language tokens");
+        }
+        // Any language builds the prefix: the prompt ends with <|startoftranscript|> <|xx|> <|transcribe|>
+        // <|notimestamps|>, and the last three are cut off.
+        auto prefix = assets_->prompt(assets_->languages.front().first, transcription_mode_, {}, transcript_);
+        prefix.resize(prefix.size() - 3);
+        // The encoder's audio context: 30 seconds on every released Whisper checkpoint.
+        const auto limit = assets_->encoder.n_audio_ctx * 320;
+        const std::vector<float> samples(audio_.begin(),
+            audio_.begin() + std::min<int64_t>(static_cast<int64_t>(audio_.size()), limit));
+        const auto guess = select_language(runtime_->next_token_logits(samples, prefix), assets_->languages);
+        language_ = guess.code;
+        debug::timing_log_scalar("session.language_detect_ms", debug::elapsed_ms(started));
+        std::ostringstream probability;
+        probability << std::fixed << std::setprecision(3) << guess.probability;
+        trace(debug::LogLevel::Info, "crisperwhisper", "detected_language=" + language_ +
+            " probability=" + probability.str());
     }
     void decode_chunk() {
         const auto span = chunks_.at(next_chunk_);

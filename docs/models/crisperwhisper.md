@@ -15,7 +15,7 @@ license. See the checkpoint's license before using or redistributing them.
 | Modes | ASR: `offline`, `streaming`; alignment: `offline` |
 | Output | Transcript and optional word timestamps |
 | Long-form audio | Continuation windows up to 30 seconds; each starts where the previous one's last kept word ends |
-| Languages | Explicit Whisper language codes; English by default |
+| Languages | Whisper language codes, or `auto` to detect the language; English by default |
 
 The BF16, Q8_0 and Q4_K GGUF packages contain the tokenizer and configuration. Use
 `crisperwhisper-2-large-q8_0.gguf` or `crisperwhisper-2-large-q4_k.gguf` for smaller packages; no external tokenizer
@@ -61,7 +61,21 @@ audiocpp_cli --task asr --family crisperwhisper \
 
 Use `transcription_mode=intended` for cleaned transcription, including normalized
 numbers. The default `verbatim` mode preserves disfluencies and vocal events.
-Language is supplied explicitly; it is not automatically detected.
+
+The default language is English. A Whisper checkpoint transcribing speech in
+another language under `language=en` tends to translate it into English, so give
+the language, or use `--request-option language=auto` to detect it. Detection is
+the decoder step openai/whisper `detect_language` runs: the first 30 seconds are
+encoded once, the decoder reads the step after `<|startoftranscript|>`, and the
+most likely language token wins (only language tokens compete; they come from
+the checkpoint's `generation_config.json` `lang_to_id`). The whole recording is
+then transcribed in that language, and the language is reported as the
+transcript language: in the `language` field of
+`/v1/audio/transcriptions/details`, in streaming events, and in the `--log` line
+`detected_language=ru probability=0.999`. With the default 30-second windows the
+first window reuses the detection encoder pass, so detection adds only decoder
+steps for the prompt prefix. An explicit language skips detection and avoids
+confusing related languages.
 
 To restore disfluencies in a known clean transcript, use
 `--request-option transcription_mode=verbatimize --text "Your clean transcript"`.
@@ -168,7 +182,7 @@ live microphone chunks. See [usage](../usage.md) for server options.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `language` | `en` | Whisper language code, such as `de`, `fr`, `es`, or `ja`. |
+| `language` | `en` | Whisper language code, such as `de`, `fr`, `es`, or `ja`; `auto` detects it from the first 30 seconds. |
 | `transcription_mode` | `verbatim` | `verbatim`, `intended`, or `verbatimize` with a clean transcript supplied through `--text`. |
 | `return_timestamps` | `false` | Return word timestamps. |
 | `max_tokens` | `256` | Maximum generated tokens per window, up to 439 and limited by remaining decoder context. |
