@@ -5,12 +5,60 @@
 
 #include "engine/framework/runtime/errors.h"
 
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 
+namespace {
+
+bool rejected(const engine::runtime::TaskRequest & request) {
+    try {
+        (void) engine::models::yue2::parse_yue2_request(request, {});
+    } catch (const std::exception &) {
+        return true;
+    }
+    return false;
+}
+
+// semantic_prefix_audio names a recording; parsing checks only that it exists.
+// The session tokenizes it, so no WAV content is needed here.
+bool semantic_prefix_audio_is_parsed() {
+    namespace yue2 = engine::models::yue2;
+    const auto audio = std::filesystem::temp_directory_path() / "yue2_request_test_prefix.wav";
+    std::ofstream(audio) << "x";
+    engine::runtime::TaskRequest request;
+    request.options["style"] = "English acoustic pop";
+    request.options["semantic_prefix_audio"] = audio.string();
+    bool ok = rejected(request);  // the default cot=full has no score for the forced frames
+    request.options["cot"] = "off";
+    auto parsed = yue2::parse_yue2_request(request, {});
+    ok = ok && parsed.semantic_prefix_audio == audio.string() && parsed.semantic_prefix.empty();
+    request.options["semantic_prefix"] = "[1,2,3]";
+    parsed = yue2::parse_yue2_request(request, {});
+    ok = ok && parsed.semantic_prefix_audio.empty() && parsed.semantic_prefix.size() == 3;
+    request.options.erase("semantic_prefix");
+    request.options.erase("cot");
+    request.options["stop_after"] = "prefix";
+    parsed = yue2::parse_yue2_request(request, {});
+    ok = ok && parsed.stop_after == yue2::Yue2StopAfter::Prefix && parsed.export_semantic;
+    request.options["semantic_prefix_audio"] = (audio.parent_path() / "yue2_request_test_missing.wav").string();
+    ok = ok && rejected(request);
+    request.options.erase("semantic_prefix_audio");
+    ok = ok && rejected(request);  // stop_after=prefix has nothing to tokenize
+    std::filesystem::remove(audio);
+    return ok;
+}
+
+}  // namespace
+
 int main() {
     namespace runtime = engine::runtime;
+    if (!semantic_prefix_audio_is_parsed()) {
+        std::cerr << "semantic_prefix_audio parsing changed\n";
+        return 1;
+    }
     runtime::TaskRequest request;
     request.options["style"] = "English acoustic pop";
     auto parsed = engine::models::yue2::parse_yue2_request(request, {});

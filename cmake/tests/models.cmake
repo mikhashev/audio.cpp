@@ -1812,6 +1812,8 @@ if ("yue2" IN_LIST AUDIOCPP_LINKED_MODELS)
     add_engine_test(yue2_nar_conditioning_test tests/yue2/nar_conditioning_test.cpp)
     add_engine_test(yue2_nar_windowing_test tests/yue2/nar_windowing_test.cpp)
     add_engine_test(yue2_request_test tests/yue2/request_test.cpp)
+    # Manual: needs the tokenizer head, MERT and a recording.
+    add_engine_test_target(yue2_audio_tokenizer_probe tests/yue2/yue2_audio_tokenizer_probe.cpp)
     add_executable(yue2_nar_parity_probe
         tests/yue2/yue2_nar_parity_probe.cpp
     )

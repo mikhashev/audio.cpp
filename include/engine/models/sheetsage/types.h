@@ -38,6 +38,10 @@ struct SheetSage2DecoderRuntimeOptions {
     size_t weight_context_bytes = 8ull * 1024ull * 1024ull;
     assets::TensorStorageType weight_storage_type = assets::TensorStorageType::Native;
     int64_t attention_tile_rows = 0;
+    // Negative: the MERT2 encoder returns the softmax mix of all its states,
+    // which SheetSage2 reads. n >= 0: it returns the state after conformer
+    // layer n, loads only layers 0..n and needs no layer_weight tensor.
+    int64_t encoder_output_layer = -1;
 };
 
 }  // namespace engine::models::sheetsage

@@ -111,6 +111,21 @@ std::vector<int32_t> semantic_prefix_from_options(const std::unordered_map<std::
     return {};
 }
 
+// A recording to tokenize into the prefix; ignored when semantic_prefix or
+// semantic_prefix_file supplies one.
+std::string semantic_prefix_audio_from_options(
+    const std::unordered_map<std::string, std::string> & options,
+    bool no_codec_prefix) {
+    const auto audio = runtime::find_option(options, {"semantic_prefix_audio"});
+    if (!no_codec_prefix || !audio.has_value() || audio->empty()) {
+        return {};
+    }
+    if (!engine::io::is_existing_file(std::filesystem::u8path(*audio))) {
+        throw std::runtime_error("Yue2 semantic_prefix_audio does not exist: " + *audio);
+    }
+    return *audio;
+}
+
 void apply_options(
     Yue2Request & out,
     const std::unordered_map<std::string, std::string> & options) {
@@ -201,10 +216,15 @@ void apply_options(
         }
     }
     out.semantic_prefix = semantic_prefix_from_options(options);
-    if (!out.semantic_prefix.empty()) {
-        if (static_cast<int64_t>(out.semantic_prefix.size()) > out.generation.semantic.max_tokens) {
-            throw std::runtime_error("Yue2 semantic prefix is longer than semantic_max_tokens");
+    out.semantic_prefix_audio = semantic_prefix_audio_from_options(options, out.semantic_prefix.empty());
+    if (out.stop_after == Yue2StopAfter::Prefix) {
+        if (out.semantic_prefix_audio.empty()) {
+            throw std::runtime_error("Yue2 stop_after=prefix requires semantic_prefix_audio");
         }
+        // The tokenized recording is the only product of this stage.
+        out.export_semantic = true;
+    } else if (!out.semantic_prefix.empty() || !out.semantic_prefix_audio.empty()) {
+        check_yue2_semantic_prefix(out);
         if (out.cot != Yue2CotMode::Off && out.abc.empty()) {
             throw std::runtime_error("Yue2 semantic prefix requires abc or abc_file unless cot=off");
         }
@@ -232,6 +252,12 @@ Yue2Request normalize_request(Yue2Request out) {
 }
 
 }  // namespace
+
+void check_yue2_semantic_prefix(const Yue2Request & request) {
+    if (static_cast<int64_t>(request.semantic_prefix.size()) > request.generation.semantic.max_tokens) {
+        throw std::runtime_error("Yue2 semantic prefix is longer than semantic_max_tokens");
+    }
+}
 
 Yue2Request parse_yue2_request(const runtime::TaskRequest & request, const Yue2GenerationConfig & defaults) {
     if (request.audio_input.has_value()) {

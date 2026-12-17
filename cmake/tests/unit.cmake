@@ -513,6 +513,9 @@ add_engine_test(weight_adapter_test tests/unittests/test_weight_adapter.cpp --lo
 # weight_adapter_source
 add_engine_test(weight_adapter_source_test tests/unittests/test_weight_adapter_source.cpp --log)
 
+# YuE2 audio tokenizer host steps: chunk plan, frame grid, normalization, head windows (synthetic inputs)
+add_engine_test(yue2_audio_tokenizer_windowing_test tests/yue2/audio_tokenizer_windowing_test.cpp)
+
 # zipformer_modules
 add_engine_test(zipformer_modules_test tests/unittests/test_zipformer_modules.cpp)
 

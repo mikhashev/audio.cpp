@@ -1,6 +1,7 @@
 #include "engine/models/yue2/session.h"
 
 #include "engine/framework/debug/profiler.h"
+#include "engine/framework/assets/gguf_metadata.h"
 #include "engine/framework/assets/tensor_source.h"
 #include "engine/framework/core/attention_fallback.h"
 #include "engine/framework/io/filesystem.h"
@@ -156,6 +157,39 @@ std::filesystem::path resolve_component_gguf_path(
     return path;
 }
 
+// The audio tokenizer files do not ship in a YuE2 package. Like the LoRA
+// options they are absolute or relative to the model root.
+std::filesystem::path resolve_tokenizer_gguf_path(
+    const Yue2Assets & assets,
+    std::string_view option_name,
+    const std::string & value) {
+    auto path = std::filesystem::u8path(value);
+    if (path.is_relative()) {
+        path = assets.model_root / path;
+    }
+    if (!engine::io::is_existing_file(path)) {
+        throw std::runtime_error(std::string(option_name) + " file does not exist: " + path.string());
+    }
+    if (path.extension() != ".gguf") {
+        throw std::runtime_error(std::string(option_name) + " must point to a GGUF file");
+    }
+    return path;
+}
+
+runtime::VoiceArtifact semantic_artifact(const std::vector<int32_t> & codes, bool truncated) {
+    return runtime::make_text_artifact(
+        runtime::ArtifactKind::Custom,
+        "semantic",
+        semantic_codes_to_json(codes),
+        {
+            {"mime", "application/vnd.yue2.semantic+json"},
+            {"format", "yue2-semantic-codec"},
+            {"extension", "json"},
+            {"frames", std::to_string(codes.size())},
+            {"truncated", truncated ? "true" : "false"},
+        });
+}
+
 void validate_component_anchors(const Yue2Assets & assets) {
     const auto & source = *assets.model_weights;
     assets::require_tensor_shape(
@@ -271,13 +305,14 @@ runtime::ModelCliInterface yue2_cli_interface() {
         {"abc_file", "string", "Path to an external ABC score file for melody/full routes."},
         {"cot", "off|melody|full", "Symbolic planning route. off skips ABC generation; melody/full generate or consume ABC before music tokens. Default: full.", false, "full"},
         {"export_semantic", "bool", "Attach the semantic token stream as a semantic artifact (JSON array of codec indices); default false.", false, "false"},
-        {"stop_after", "abc|semantic|audio", "Last stage to run. abc writes the generated score only; semantic also writes the semantic token export; audio renders the full song. Default: audio.", false, "audio"},
+        {"stop_after", "prefix|abc|semantic|audio", "Last stage to run. prefix writes only the semantic tokens of semantic_prefix_audio; abc writes the generated score only; semantic also writes the semantic token export; audio renders the full song. Default: audio.", false, "audio"},
         {"seed", "int", "Generation seed. Must be nonnegative and less than 2^63. Default: 1234.", false, "1234", "0"},
         {"guidance_scale", "float", "Semantic classifier-free guidance scale. Default follows the upstream route defaults. Omitted defaults to 1.01 with cot=off, otherwise 1.0.", false, std::nullopt, "0", "20"},
         {"lyrics_guidance_scale", "float", "Separate lyrics guidance; omitted or equal to guidance_scale keeps single guidance.", false, std::nullopt, "0", "20"},
         {"num_inference_steps", "int", "NAR midpoint ODE steps. Default: 8.", false, "8", "1"},
         {"semantic_prefix", "string", "JSON array of semantic codec indices to force as the start of the music stream."},
         {"semantic_prefix_file", "string", "Path to a JSON array of semantic codec indices to force as the start of the music stream."},
+        {"semantic_prefix_audio", "string", "Path to a WAV recording the audio tokenizer turns into the semantic prefix; ignored when semantic_prefix or semantic_prefix_file is set. Requires yue2.audio_tokenizer_gguf."},
         {"nar_noise_file", "string", "Path to a raw float32 noise file for NAR generation, shaped [frames,64]."},
         {"abc_temperature", "float", "ABC planner sampling temperature.", false, std::nullopt, "0", "5"},
         {"abc_top_p", "float", "ABC planner nucleus sampling probability. Must be in (0, 1].", false, std::nullopt, std::nullopt, "1"},
@@ -301,6 +336,8 @@ runtime::ModelCliInterface yue2_cli_interface() {
         {"yue2.nar_lora_scale", "float", "NAR delta scale; full projection replacements are unscaled. Zero disables the adapter.", false, "1.0"},
         {"yue2.model_gguf", "string", "Yue2 main AR/NAR component GGUF file relative to the model root.", false, "yue2-3b-q8_0.gguf"},
         {"yue2.vae_gguf", "string", "Yue2 VAE component GGUF file relative to the model root.", false, "yue2-vae-f16.gguf"},
+        {"yue2.audio_tokenizer_gguf", "path", "Audio tokenizer head GGUF for semantic_prefix_audio; absolute or relative to the model root."},
+        {"yue2.mert_gguf", "path", "MERT-v2-FullSong GGUF the audio tokenizer reads; absolute or relative to the model root. Default: the base model GGUF of the same quant beside the tokenizer."},
         {"yue2.model_weight_type", "native|f32|f16|bf16|q8_0|q4_0|q4_k", "YuE2 MoT weight storage type. Omitted inherits weight_type."},
         {"yue2.vae_weight_type", "native|f32|f16|bf16|q8_0|q4_0|q4_k", "YuE2 VAE weight storage type. Omitted inherits weight_type."},
         {"yue2.model_weight_context_mb", "int", "Yue2 main model weight context size in MiB.", false, "32", "1"},
@@ -360,6 +397,20 @@ Yue2Session::Yue2Session(
         perf.nar_overlap_frames,
         perf.nar_prefix_cache,
         perf.compact_kv);
+    mem_saver_ = perf.mem_saver;
+    if (const auto head = runtime::find_option(options.options, {"yue2.audio_tokenizer_gguf"}); head && !head->empty()) {
+        audio_tokenizer_gguf_ = resolve_tokenizer_gguf_path(*assets_, "yue2.audio_tokenizer_gguf", *head);
+        if (const auto mert = runtime::find_option(options.options, {"yue2.mert_gguf"}); mert && !mert->empty()) {
+            mert_gguf_ = resolve_tokenizer_gguf_path(*assets_, "yue2.mert_gguf", *mert);
+        } else {
+            const auto config = parse_yue2_audio_tokenizer_config(
+                assets::GgufMetadata(audio_tokenizer_gguf_).require_string("yue2-tokenizer.config_json"));
+            mert_gguf_ = yue2_audio_tokenizer_mert_beside(audio_tokenizer_gguf_, config.base_model);
+            if (!engine::io::is_existing_file(mert_gguf_)) {
+                throw std::runtime_error("yue2.mert_gguf is unset and " + mert_gguf_.string() + " does not exist");
+            }
+        }
+    }
 }
 
 Yue2Session::~Yue2Session() = default;
@@ -386,8 +437,17 @@ void Yue2Session::prepare(const runtime::SessionPreparationRequest & request) {
 runtime::TaskResult Yue2Session::run(const runtime::TaskRequest & request) {
     require_prepared("Yue2 run");
     const auto wall_start = Clock::now();
-    const auto parsed = parse_yue2_request(request, assets_->config.generation);
+    auto parsed = parse_yue2_request(request, assets_->config.generation);
     runtime::TaskResult result;
+    if (!parsed.semantic_prefix_audio.empty()) {
+        parsed.semantic_prefix = tokenize_audio(parsed.semantic_prefix_audio);
+        if (parsed.stop_after == Yue2StopAfter::Prefix) {
+            result.output_artifacts.push_back(semantic_artifact(parsed.semantic_prefix, false));
+            engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
+            return result;
+        }
+        check_yue2_semantic_prefix(parsed);
+    }
     auto run_result = pipeline_->run(parsed);
     result.audio_output = std::move(run_result.audio);
     if (!run_result.plan_abc_text.empty()) {
@@ -404,20 +464,35 @@ runtime::TaskResult Yue2Session::run(const runtime::TaskRequest & request) {
             }));
     }
     if (!run_result.semantic_codes.empty()) {
-        result.output_artifacts.push_back(runtime::make_text_artifact(
-            runtime::ArtifactKind::Custom,
-            "semantic",
-            semantic_codes_to_json(run_result.semantic_codes),
-            {
-                {"mime", "application/vnd.yue2.semantic+json"},
-                {"format", "yue2-semantic-codec"},
-                {"extension", "json"},
-                {"frames", std::to_string(run_result.semantic_codes.size())},
-                {"truncated", run_result.semantic_truncated ? "true" : "false"},
-            }));
+        result.output_artifacts.push_back(semantic_artifact(run_result.semantic_codes, run_result.semantic_truncated));
     }
     engine::debug::timing_log_scalar("session.wall_ms", engine::debug::elapsed_ms(wall_start, Clock::now()));
     return result;
+}
+
+std::vector<int32_t> Yue2Session::tokenize_audio(const std::string & path) {
+    if (audio_tokenizer_gguf_.empty()) {
+        throw std::runtime_error("Yue2 semantic_prefix_audio requires the yue2.audio_tokenizer_gguf session option");
+    }
+    const auto start = Clock::now();
+    // Rejects a recording under one second before any weight loads.
+    const auto audio = load_yue2_audio_tokenizer_input(std::filesystem::u8path(path));
+    // With mem_saver the tokenizer lives only for this call and is freed on any exit.
+    std::unique_ptr<Yue2AudioTokenizer> transient;
+    if (!mem_saver_ && !audio_tokenizer_) {
+        audio_tokenizer_ = std::make_unique<Yue2AudioTokenizer>(audio_tokenizer_gguf_, mert_gguf_, execution_context());
+    } else if (mem_saver_) {
+        transient = std::make_unique<Yue2AudioTokenizer>(audio_tokenizer_gguf_, mert_gguf_, execution_context());
+    }
+    auto codes = (mem_saver_ ? *transient : *audio_tokenizer_).tokenize(audio);
+    transient.reset();
+    for (const int32_t code : codes) {
+        if (code < 0 || code >= kCodecSize) {
+            throw std::runtime_error("Yue2 audio tokenizer produced a code outside the semantic codec");
+        }
+    }
+    engine::debug::timing_log_scalar("yue2.audio_tokenizer_ms", engine::debug::elapsed_ms(start, Clock::now()));
+    return codes;
 }
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_yue2_loader() {

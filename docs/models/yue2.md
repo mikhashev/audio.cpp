@@ -379,6 +379,7 @@ python3 -c "import json, numpy; numpy.save('semantic.npy', numpy.array(json.load
 
 | Value | Runs | Produces |
 |---|---|---|
+| `prefix` | audio tokenizer | `semantic` artifact of `semantic_prefix_audio` |
 | `abc` | ABC planner | `score` artifact |
 | `semantic` | ABC planner, semantic AR | `semantic` artifact; `score` only for generated nonempty ABC |
 | `audio` | everything | audio; `score` only for generated nonempty ABC; `semantic` with `export_semantic=true` |
@@ -469,6 +470,65 @@ two renders of one score changes a song's style part-way through;
 [examples/yue2_style_change](../../examples/yue2_style_change/) is a complete
 script for it.
 
+## Continuing From a Recording
+
+`semantic_prefix_audio` takes a WAV file and turns it into the semantic prefix
+with the audio tokenizer of
+[Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4](https://huggingface.co/Mothersuperior/yue2-mothersuperior-realaudio-tokenizer-v4),
+a transformer head on
+[m-a-p/MERT-v2-FullSong](https://huggingface.co/m-a-p/MERT-v2-FullSong). The
+codes then behave exactly like a `semantic_prefix_file`. The option is ignored
+when `semantic_prefix` or `semantic_prefix_file` is set.
+
+The tokenizer is not part of the YuE2 package. It reads the GGUFs that
+[yue2.cpp](https://github.com/ServeurpersoCom/yue2.cpp) publishes: set
+`yue2.audio_tokenizer_gguf` to the head, and MERT is found beside it with the
+same quant suffix (`yue2-mothersuperior-realaudio-tokenizer-v4-Q8_0.gguf` reads
+`MERT-v2-FullSong-Q8_0.gguf`). `yue2.mert_gguf` names another MERT file. Both
+options take an absolute path or one relative to the model root.
+
+The recording is mixed down to mono and resampled to 24 kHz. MERT reads it in
+independent 30 s chunks (a tail under one second is dropped); the state after
+its layer 20 is resampled onto the 25 Hz codec grid and normalized per channel
+over the whole file, and the head picks a code for every frame in windows of
+512 frames. Recordings shorter than one second are rejected. Because of that
+normalization, cut the section to continue from into its own WAV rather than
+expecting its codes to equal the same frames of the whole song.
+
+`stop_after=prefix` runs the tokenizer alone and returns its codes as the
+`semantic` artifact, in the format `export_semantic` writes:
+
+```bash
+./build/debug/bin/audiocpp_cli \
+  --task gen \
+  --family yue2 \
+  --model models/Yue2-3B-GGUF \
+  --backend cuda \
+  --request-option style="English, folk pop" \
+  --request-option stop_after=prefix \
+  --request-option semantic_prefix_audio=/path/to/section.wav \
+  --session-option yue2.audio_tokenizer_gguf=/path/to/yue2-mothersuperior-realaudio-tokenizer-v4-Q8_0.gguf \
+  --out-dir yue2_out
+# -> yue2_out/semantic.json
+```
+
+To continue the recording in one run, drop `stop_after` and give the song
+bounds; the rules of [Continuing From Semantic Tokens](#continuing-from-semantic-tokens)
+apply (`cot=off`, or `abc` / `abc_file`):
+
+```bash
+  --lyrics "..." \
+  --request-option cot=off \
+  --request-option semantic_prefix_audio=/path/to/section.wav \
+  --request-option semantic_max_tokens=1500 \
+  --session-option yue2.audio_tokenizer_gguf=/path/to/yue2-mothersuperior-realaudio-tokenizer-v4-Q8_0.gguf
+```
+
+The tokenizer was trained together with the realaudio NAR adapter of the same
+repository (`yue2.nar_lora`), which renders its codes closest to the source.
+With `yue2.mem_saver=true` (the default) the tokenizer is released after each
+request. Its Q8_0 files occupy about 0.9 GB.
+
 ## Common Options (use directly)
 
 | Option | Values | Default | Meaning |
@@ -483,13 +543,14 @@ script for it.
 |---|---|---:|---|
 | `style` | text | required | Music style prompt. |
 | `cot` | `off`, `melody`, `full` | `full` | Symbolic planning route. |
-| `stop_after` | `abc`, `semantic`, `audio` | `audio` | Last stage to run. See "Stopping Early". |
+| `stop_after` | `prefix`, `abc`, `semantic`, `audio` | `audio` | Last stage to run. See "Stopping Early". |
 | `abc` | ABC text | empty | Inline ABC score; requires `cot=melody` or `cot=full`. |
 | `abc_file` | path | empty | ABC score file; requires `cot=melody` or `cot=full`. |
 | `nar_noise_file` | raw float32 file | empty | Provide a noise file for NAR generation, shaped `[frames,64]`. |
 | `export_semantic` | `true`, `false` | `false` | Attach the semantic token stream as a `semantic` artifact. |
 | `semantic_prefix` | JSON array of codec indices | empty | Inline semantic frames to force at the start of the music stream. |
 | `semantic_prefix_file` | path | empty | File holding the same JSON array; ignored when `semantic_prefix` is set. |
+| `semantic_prefix_audio` | WAV path | empty | Recording the audio tokenizer turns into the prefix; ignored when `semantic_prefix` or `semantic_prefix_file` is set. See "Continuing From a Recording". |
 | `guidance_scale` | `0..20` | see description | Semantic classifier-free guidance scale. Default follows the upstream route defaults. Omitted defaults to 1.01 with cot=off, otherwise 1.0. |
 | `num_inference_steps` | integer > 0 | `8` | NAR midpoint ODE steps. |
 | `seed` | integer in `[0, 2^63)` | `1234` | Generation seed. Must be nonnegative and less than 2^63. |
@@ -522,6 +583,8 @@ checkpoint does not override them.
 |---|---|---:|---|
 | `yue2.model_gguf` | relative GGUF path | `yue2-3b-q8_0.gguf` | Main AR/NAR component. |
 | `yue2.vae_gguf` | relative GGUF path | `yue2-vae-f16.gguf` | VAE component. |
+| `yue2.audio_tokenizer_gguf` | GGUF path | none | Audio tokenizer head for `semantic_prefix_audio`. Relative paths use the model root. |
+| `yue2.mert_gguf` | GGUF path | MERT beside the tokenizer | MERT-v2-FullSong for the audio tokenizer. Relative paths use the model root. |
 | `yue2.ar_lora` | safetensors path | none | AR adapter; native, PEFT, and ComfyUI layouts. Relative paths use the model root. |
 | `yue2.ar_lora_scale` | finite float | `1.0` | Adapter delta scale; `0` disables it. |
 | `yue2.nar_lora` | safetensors path | none | NAR adapter; relative paths use the model root. |
@@ -557,6 +620,20 @@ them with `-DENGINE_BUILD_MODEL_TESTS=ON`.
 |---|---|---|
 | `yue2_vae_parity_probe` | `tests/yue2/yue2_vae_reference_dump.py` | VAE encode/decode planar tensors. |
 | `yue2_nar_parity_probe` | `tests/yue2/yue2_nar_reference_dump.py` | NAR acoustic-flow latents. |
+| `yue2_audio_tokenizer_probe` | codes from yue2.cpp `yue-tokenize` | Audio tokenizer codes, frame by frame. |
+
+`yue2_audio_tokenizer_probe` tokenizes a WAV twice (the second pass must repeat
+the first) and reports the share of frames equal to a reference list:
+
+```bash
+build/bin/yue2_audio_tokenizer_probe --tokenizer yue2-mothersuperior-realaudio-tokenizer-v4-Q8_0.gguf \
+    --mert MERT-v2-FullSong-Q8_0.gguf --audio song_24k.wav --reference codes.csv --backend cuda
+```
+
+Codes are argmax picks, so precision moves a few percent of frames between codes
+the decoder renders alike. On CUDA with the Q8_0 files, 94.8% (30 s) and 97.2%
+(59.6 s) of frames matched yue2.cpp; yue2.cpp's flash and non-flash attention
+agreed on 95.3% and 97.9% of the same frames.
 
 `yue2_nar_reference_dump.py` runs ABC and semantic sampling greedily, draws the
 same fp32 noise `yue2.nar.song_chunks` uses, and writes `prefix.i32`,
