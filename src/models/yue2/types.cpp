@@ -43,6 +43,8 @@ const char * cot_instruction(Yue2CotMode mode) noexcept {
 
 const char * stop_after_name(Yue2StopAfter stage) noexcept {
     switch (stage) {
+        case Yue2StopAfter::Prefix:
+            return "prefix";
         case Yue2StopAfter::Abc:
             return "abc";
         case Yue2StopAfter::Semantic:
@@ -54,6 +56,9 @@ const char * stop_after_name(Yue2StopAfter stage) noexcept {
 }
 
 Yue2StopAfter parse_stop_after(const std::string & value) {
+    if (value == "prefix") {
+        return Yue2StopAfter::Prefix;
+    }
     if (value == "abc") {
         return Yue2StopAfter::Abc;
     }
@@ -63,7 +68,7 @@ Yue2StopAfter parse_stop_after(const std::string & value) {
     if (value == "audio") {
         return Yue2StopAfter::Audio;
     }
-    throw std::runtime_error("yue2.stop_after must be one of abc, semantic, or audio");
+    throw std::runtime_error("yue2.stop_after must be one of prefix, abc, semantic, or audio");
 }
 
 float request_guidance_scale(const Yue2Request & request) noexcept {

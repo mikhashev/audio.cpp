@@ -243,6 +243,19 @@ modules::DepthwiseConv1dWeights load_depthwise_conv1d(
     return weights;
 }
 
+// A global response norm vector as [1, 1, width]. The standalone MERT-v2 GGUF
+// of yue2.cpp stores it squeezed to [width].
+core::TensorValue load_grn_vector(
+    core::BackendWeightStore & store,
+    const assets::TensorSource & source,
+    const std::string & name,
+    int64_t width) {
+    if (source.require_metadata(name).shape.size() == 1) {
+        return store.make_f32(core::TensorShape::from_dims({1, 1, width}), source.require_f32(name, {width}));
+    }
+    return store.load_f32_tensor(source, name, {1, 1, width});
+}
+
 SheetSage2EncoderWeights load_encoder_weights(
     const assets::TensorSource & source,
     const SheetSage2DecoderConfig & config,
@@ -255,17 +268,23 @@ SheetSage2EncoderWeights load_encoder_weights(
         backend_type,
         "models.sheetsage2.encoder.weights",
         options.weight_context_bytes * 3);
+    const bool mix_states = options.encoder_output_layer < 0;
+    if (options.encoder_output_layer >= config.encoder_layers) {
+        throw std::runtime_error("MERT2 encoder_output_layer exceeds the encoder layers");
+    }
     weights.mel_mean_host = source.require_f32("feature_extractor.mel_mean", {config.mel_bins});
     weights.mel_std_host = source.require_f32("feature_extractor.mel_std", {config.mel_bins});
-    weights.layer_weight_host = source.require_f32("layer_weight", {config.encoder_layers + 1});
-    float max_weight = *std::max_element(weights.layer_weight_host.begin(), weights.layer_weight_host.end());
-    float sum = 0.0F;
-    for (float & value : weights.layer_weight_host) {
-        value = std::exp(value - max_weight);
-        sum += value;
-    }
-    for (float & value : weights.layer_weight_host) {
-        value /= sum;
+    if (mix_states) {
+        weights.layer_weight_host = source.require_f32("layer_weight", {config.encoder_layers + 1});
+        float max_weight = *std::max_element(weights.layer_weight_host.begin(), weights.layer_weight_host.end());
+        float sum = 0.0F;
+        for (float & value : weights.layer_weight_host) {
+            value = std::exp(value - max_weight);
+            sum += value;
+        }
+        for (float & value : weights.layer_weight_host) {
+            value /= sum;
+        }
     }
     weights.mel_mean = weights.store->make_f32(core::TensorShape::from_dims({1, 1, config.mel_bins}), weights.mel_mean_host);
     weights.mel_std = weights.store->make_f32(core::TensorShape::from_dims({1, 1, config.mel_bins}), weights.mel_std_host);
@@ -317,8 +336,8 @@ SheetSage2EncoderWeights load_encoder_weights(
                 block_channels[block],
                 true);
             cw.grn = {
-                weights.store->load_f32_tensor(source, layer_prefix + ".pointwise_block.3.weight", {1, 1, block_channels[block] * 4}),
-                weights.store->load_f32_tensor(source, layer_prefix + ".pointwise_block.3.bias", {1, 1, block_channels[block] * 4}),
+                load_grn_vector(*weights.store, source, layer_prefix + ".pointwise_block.3.weight", block_channels[block] * 4),
+                load_grn_vector(*weights.store, source, layer_prefix + ".pointwise_block.3.bias", block_channels[block] * 4),
             };
             cw.down = load_linear(
                 *weights.store,
@@ -332,8 +351,9 @@ SheetSage2EncoderWeights load_encoder_weights(
         }
         weights.subsampling.push_back(std::move(out));
     }
-    weights.layers.reserve(static_cast<size_t>(config.encoder_layers));
-    for (int64_t i = 0; i < config.encoder_layers; ++i) {
+    const int64_t loaded_layers = mix_states ? config.encoder_layers : options.encoder_output_layer + 1;
+    weights.layers.reserve(static_cast<size_t>(loaded_layers));
+    for (int64_t i = 0; i < loaded_layers; ++i) {
         const std::string prefix = "layers." + std::to_string(i);
         SheetSage2EncoderLayerWeights layer;
         layer.ffn1_norm = load_norm(*weights.store, source, prefix + ".ffn1_layer_norm", config.encoder_hidden_size);
@@ -897,6 +917,20 @@ private:
         hidden = subsampling_block(ctx, hidden, grn_eps_, weights_.subsampling[0], 128, 128, 1, config_.subsampling_layer_norm_eps);
         hidden = subsampling_block(ctx, hidden, grn_eps_, weights_.subsampling[1], 128, 512, 2, config_.subsampling_layer_norm_eps);
         hidden = subsampling_block(ctx, hidden, grn_eps_, weights_.subsampling[2], 512, 1024, 2, config_.subsampling_layer_norm_eps);
+        if (options_.encoder_output_layer >= 0) {
+            for (int64_t i = 0; i <= options_.encoder_output_layer; ++i) {
+                hidden = conformer_layer(
+                    ctx,
+                    hidden,
+                    rope_cos_,
+                    rope_sin_,
+                    weights_.half,
+                    weights_.layers[static_cast<size_t>(i)],
+                    config_,
+                    options_.attention_tile_rows);
+            }
+            return hidden;
+        }
         auto mixed = modules::MulModule().build(
             ctx,
             hidden,

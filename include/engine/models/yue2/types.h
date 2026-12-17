@@ -77,6 +77,7 @@ enum class Yue2CotMode {
 };
 
 enum class Yue2StopAfter {
+    Prefix,
     Abc,
     Semantic,
     Audio,
@@ -89,6 +90,7 @@ struct Yue2Request {
     Yue2StopAfter stop_after = Yue2StopAfter::Audio;
     std::string abc;
     std::vector<int32_t> semantic_prefix;
+    std::string semantic_prefix_audio;
     std::vector<float> nar_noise;
     bool export_semantic = false;
     uint64_t seed = 1234;

@@ -68,11 +68,12 @@
         "name": "stop_after",
         "type": "enum",
         "values": [
+          "prefix",
           "abc",
           "semantic",
           "audio"
         ],
-        "description": "Last stage to run. abc writes the generated score only; semantic also writes the semantic token export; audio renders the full song.",
+        "description": "Last stage to run. prefix writes only the semantic tokens of semantic_prefix_audio; abc writes the generated score only; semantic also writes the semantic token export; audio renders the full song.",
         "required": false,
         "default": "audio"
       },
@@ -98,6 +99,12 @@
         "name": "semantic_prefix_file",
         "type": "string",
         "description": "Path to a JSON array of semantic codec indices to force as the start of the music stream.",
+        "required": false
+      },
+      {
+        "name": "semantic_prefix_audio",
+        "type": "string",
+        "description": "Path to a WAV recording the audio tokenizer turns into the semantic prefix; ignored when semantic_prefix or semantic_prefix_file is set. Requires the audio_tokenizer_gguf session option.",
         "required": false
       },
       {
@@ -315,6 +322,18 @@
         "description": "Yue2 VAE component GGUF file relative to the model root.",
         "required": false,
         "default": "yue2-vae-f16.gguf"
+      },
+      {
+        "name": "audio_tokenizer_gguf",
+        "type": "string",
+        "description": "Audio tokenizer head GGUF for semantic_prefix_audio. Absolute path or relative to the model root.",
+        "required": false
+      },
+      {
+        "name": "mert_gguf",
+        "type": "string",
+        "description": "MERT-v2-FullSong GGUF the audio tokenizer reads. Absolute path or relative to the model root. Omitted uses the base-model GGUF of the same quant beside the tokenizer.",
+        "required": false
       },
       {
         "name": "vae_weight_type",

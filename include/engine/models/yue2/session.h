@@ -3,9 +3,13 @@
 #include "engine/framework/runtime/model.h"
 #include "engine/framework/runtime/session_base.h"
 #include "engine/models/yue2/assets.h"
+#include "engine/models/yue2/audio_tokenizer.h"
 #include "engine/models/yue2/pipeline.h"
 
+#include <filesystem>
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace engine::models::yue2 {
 
@@ -26,9 +30,15 @@ public:
     runtime::TaskResult run(const runtime::TaskRequest & request) override;
 
 private:
+    std::vector<int32_t> tokenize_audio(const std::string & path);
+
     runtime::TaskSpec task_;
     std::shared_ptr<const Yue2Assets> assets_;
     std::unique_ptr<Yue2PipelineRuntime> pipeline_;
+    std::filesystem::path audio_tokenizer_gguf_;
+    std::filesystem::path mert_gguf_;
+    std::unique_ptr<Yue2AudioTokenizer> audio_tokenizer_;
+    bool mem_saver_ = true;
 };
 
 std::shared_ptr<runtime::IVoiceModelLoader> make_yue2_loader();

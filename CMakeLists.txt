@@ -2948,6 +2948,7 @@ audiocpp_add_model(yue2
     SOURCES
         src/models/yue2/ar_runtime.cpp
         src/models/yue2/assets.cpp
+        src/models/yue2/audio_tokenizer.cpp
         src/models/yue2/lora.cpp
         src/models/yue2/nar_runtime.cpp
         src/models/yue2/pipeline.cpp
@@ -2959,6 +2960,8 @@ audiocpp_add_model(yue2
         engine/models/yue2/session.h
     LOADERS
         engine::models::yue2::make_yue2_loader
+    DEPENDS
+        sheetsage2
 )
 
 audiocpp_add_model(sheetsage2
