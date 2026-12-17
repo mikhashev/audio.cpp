@@ -14,6 +14,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using engine::models::crisperwhisper::CrisperWhisperAssets;
@@ -36,7 +37,8 @@ void write(const std::filesystem::path & path, const std::string & text) {
     require(out.good(), "write " + path.string());
 }
 
-std::filesystem::path make_checkpoint(const std::string & name, bool crisper, const std::string & suppress) {
+std::filesystem::path make_checkpoint(const std::string & name, bool crisper, const std::string & suppress,
+    const std::string & generation_extra = {}) {
     const auto dir = std::filesystem::temp_directory_path() / ("crisperwhisper_prompt_test_" + name);
     std::filesystem::remove_all(dir);
     std::filesystem::create_directories(dir);
@@ -70,7 +72,8 @@ std::filesystem::path make_checkpoint(const std::string & name, bool crisper, co
         "\"decoder_layers\":2,\"decoder_attention_heads\":2,\"decoder_ffn_dim\":256,\"vocab_size\":" +
         std::to_string(vocab_size) + ",\"max_target_positions\":448,\"eos_token_id\":5,"
         "\"activation_function\":\"gelu\"}");
-    write(dir / "generation_config.json", "{\"alignment_heads\":[[1,0],[1,1]],\"suppress_tokens\":" + suppress + "}");
+    write(dir / "generation_config.json", "{\"alignment_heads\":[[1,0],[1,1]],\"suppress_tokens\":" + suppress +
+        generation_extra + "}");
     // A safetensors file with an empty header: assets never read tensors.
     const std::string header = "{}      ";
     const uint64_t length = header.size();
@@ -137,6 +140,32 @@ void test_plain_whisper(const std::filesystem::path & spec) {
         refused = true;
     }
     require(refused, "plain: verbatimize is refused");
+
+    // Without lang_to_id, the language tokens are the <|xx|> tokens between <|startoftranscript|> and <|translate|>.
+    using Languages = std::vector<std::pair<std::string, int32_t>>;
+    require(assets->languages == Languages{{"en", id_of(*assets, "<|en|>")}, {"ru", ru}, {"de", id_of(*assets, "<|de|>")}},
+        "plain: language tokens from the tokenizer");
+}
+
+void test_lang_to_id(const std::filesystem::path & spec) {
+    // generation_config lang_to_id decides; entries that are not <|xx|> tokens or lie outside the vocabulary are
+    // dropped, and the list is in token-id order.
+    const auto dir = make_checkpoint("lang_to_id", false, "[]",
+        ",\"lang_to_id\":{\"<|ru|>\":8,\"<|en|>\":7,\"bad\":9,\"<|xx|>\":9999}");
+    engine::model_spec::ScopedSpecOverride scoped(spec, dir);
+    const auto assets = load_assets(dir);
+    using Languages = std::vector<std::pair<std::string, int32_t>>;
+    require(id_of(*assets, "<|en|>") == 7 && id_of(*assets, "<|ru|>") == 8, "lang_to_id: synthetic token ids");
+    require(assets->languages == Languages{{"en", 7}, {"ru", 8}}, "lang_to_id: language tokens from generation_config");
+
+    // An empty lang_to_id (or one with no usable entry) falls back to the tokenizer range.
+    for (const std::string & map : {std::string("{}"), std::string("{\"bad\":9}")}) {
+        const auto empty_dir = make_checkpoint("lang_to_id_empty", false, "[]", ",\"lang_to_id\":" + map);
+        engine::model_spec::ScopedSpecOverride empty_scoped(spec, empty_dir);
+        const auto empty = load_assets(empty_dir);
+        require(empty->languages == Languages{{"en", 7}, {"ru", 8}, {"de", 9}},
+            "lang_to_id " + map + ": language tokens from the tokenizer");
+    }
 }
 
 void test_crisperwhisper(const std::filesystem::path & spec) {
@@ -173,6 +202,7 @@ int main(int argc, char ** argv) {
     }
     try {
         test_plain_whisper(argv[1]);
+        test_lang_to_id(argv[1]);
         test_crisperwhisper(argv[1]);
     } catch (const std::exception & error) {
         std::cerr << "crisperwhisper_prompt_test: " << error.what() << "\n";

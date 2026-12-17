@@ -289,26 +289,75 @@ CrisperWhisperEncoderDecoderRuntime::CrisperWhisperEncoderDecoderRuntime(
 
 CrisperWhisperEncoderDecoderRuntime::~CrisperWhisperEncoderDecoderRuntime() = default;
 
-CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
-    const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens,
-    const std::string & language, double recovery_tail_sec, const std::vector<int32_t> & sibling_prompt) {
+CrisperWhisperEncoderDecoderRuntime::Graphs & CrisperWhisperEncoderDecoderRuntime::graphs() {
+    if (!graphs_) {
+        graphs_ = std::make_unique<Graphs>(assets_, weights_, execution_, encoder_attention_);
+    }
+    return *graphs_;
+}
+
+std::vector<float> CrisperWhisperEncoderDecoderRuntime::padded_input(const std::vector<float> & samples) const {
     const auto max_samples = static_cast<size_t>(assets_.encoder.n_audio_ctx * 320);
     if (samples.empty() || samples.size() > max_samples) {
         throw std::runtime_error("CrisperWhisper encoder input must be non-empty and at most 30 seconds");
     }
+    std::vector<float> padded = samples;
+    padded.resize(max_samples, 0.0f);
+    return padded;
+}
+
+std::vector<float> CrisperWhisperEncoderDecoderRuntime::next_token_logits(
+    const std::vector<float> & samples, const std::vector<int32_t> & prefix) {
+    auto padded = padded_input(samples);
+    if (prefix.empty() || prefix.size() >= static_cast<size_t>(assets_.max_positions)) {
+        throw std::runtime_error("CrisperWhisper invalid decoder prefix");
+    }
+    auto & g = graphs();
+    encoded_input_.clear();
+    encoded_features_ = frontend_.compute(padded, execution_.config().threads);
+    core::write_tensor_f32(g.features, encoded_features_.values);
+    g.encoder.compute();
+    encoded_input_ = std::move(padded);
+    for (size_t i = 0; i < g.keys.size(); ++i) {
+        ggml_backend_tensor_memset(g.keys[i].tensor, 0, 0, ggml_nbytes(g.keys[i].tensor));
+        ggml_backend_tensor_memset(g.values[i].tensor, 0, 0, ggml_nbytes(g.values[i].tensor));
+    }
+    g.cursor.reset_to_empty(assets_.max_positions);
+    std::vector<float> mask(static_cast<size_t>(assets_.max_positions), -std::numeric_limits<float>::infinity());
+    for (const auto token : prefix) {
+        const auto cursor = g.cursor.next_step();
+        mask[static_cast<size_t>(cursor.position)] = 0.0f;
+        core::write_tensor_i32(g.token, {token});
+        core::write_tensor_i32(g.position, {static_cast<int32_t>(cursor.position)});
+        core::write_tensor_i32(g.slot, {static_cast<int32_t>(cursor.cache_slot)});
+        core::write_tensor_f16(g.causal_mask, mask);
+        g.decoder.compute();
+        g.cursor.advance_after_direct_append(1);
+    }
+    std::vector<float> logits;
+    core::read_tensor_f32_into(g.logits.tensor, logits);
+    return logits;
+}
+
+CrisperWhisperDecodeResult CrisperWhisperEncoderDecoderRuntime::transcribe(
+    const std::vector<float> & samples, const std::vector<int32_t> & prompt, int64_t max_tokens,
+    const std::string & language, double recovery_tail_sec, const std::vector<int32_t> & sibling_prompt) {
+    auto padded = padded_input(samples);
     if (prompt.empty() || prompt.size() >= static_cast<size_t>(assets_.max_positions) || max_tokens < 1) {
         throw std::runtime_error("CrisperWhisper invalid decoder prompt or token limit");
     }
-    if (!graphs_) {
-        graphs_ = std::make_unique<Graphs>(assets_, weights_, execution_, encoder_attention_);
-    }
-    auto & g = *graphs_;
-    std::vector<float> padded = samples;
-    padded.resize(max_samples, 0.0f);
+    auto & g = graphs();
     CrisperWhisperDecodeResult result;
-    result.features = frontend_.compute(padded, execution_.config().threads);
-    core::write_tensor_f32(g.features, result.features.values);
-    g.encoder.compute();
+    if (!encoded_input_.empty() && encoded_input_ == padded) {
+        // next_token_logits() just encoded this window (language=auto): its encoder output is still in place.
+        result.features = std::move(encoded_features_);
+    } else {
+        result.features = frontend_.compute(padded, execution_.config().threads);
+        core::write_tensor_f32(g.features, result.features.values);
+        g.encoder.compute();
+    }
+    encoded_input_.clear();
+    encoded_features_ = {};
     std::vector<float> logits, attention;
     const auto * active_prompt = &prompt;
     const auto decode_from = [&](size_t keep, std::optional<int32_t> ban_first, size_t min_new_tokens = 0,
