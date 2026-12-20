@@ -358,7 +358,8 @@ set_tests_properties(server_multipart_detail_options_test server_voices_test ser
 add_engine_test(server_pcm16_encode_test tests/unittests/test_server_pcm16_encode.cpp)
 add_engine_test(server_detail_stream_test tests/unittests/test_server_detail_stream.cpp)
 add_engine_test(server_cors_test tests/unittests/test_server_cors.cpp)
-foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
+add_engine_test(server_api_key_test tests/unittests/test_server_api_key.cpp)
+foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test server_api_key_test
         server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test
         server_runtime_selection_test server_voice_preset_test server_request_errors_test)
     target_include_directories(${target} PRIVATE
@@ -372,10 +373,10 @@ foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test serve
 endforeach()
 foreach(target IN ITEMS server_pcm16_encode_test server_detail_stream_test server_cors_test
         server_runtime_selection_test server_voice_preset_test server_request_errors_test
-        server_multipart_detail_options_test server_voices_test)
+        server_multipart_detail_options_test server_voices_test server_api_key_test)
     target_link_libraries(${target} PRIVATE server_test_serial)
 endforeach()
-foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test)
+foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_options_test server_voices_test server_api_key_test)
     target_link_libraries(${target} PRIVATE server_test_parallel)
 endforeach()
 

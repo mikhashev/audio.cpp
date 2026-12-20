@@ -657,6 +657,46 @@ Keep `host` at `127.0.0.1` for local access. `0.0.0.0` binds all interfaces;
 clients connect using the server's actual address, not `0.0.0.0`. Do not expose
 model-management and server-file access to an untrusted network.
 
+### API key
+
+By default the server answers every client that can reach its port. On
+`127.0.0.1` that includes every other local process and, through a cross-origin
+form or `no-cors` POST, any web page open in a browser on the machine. To close
+that, set a key with `--api-key <key>` or the server-level `"api_key"` config
+field (the flag overrides the field):
+
+```json
+{
+  "host": "127.0.0.1",
+  "api_key": "a-long-random-string"
+}
+```
+
+With a key set, every route except `GET /health` (and the `OPTIONS` preflight)
+is checked in this order:
+
+1. **Origin:** a request with a non-empty `Origin` header comes from a browser
+   page and is refused with `403`, unless that origin is listed in
+   [`cors_origins`](#experimental-cors); a listed origin still needs the key.
+2. **Key:** `Authorization: Bearer <key>` must match; the comparison is
+   constant-time. Otherwise `401` with `WWW-Authenticate: Bearer`.
+3. **Content type:** a `POST` with a body must send `Content-Type:
+   application/json` (or `+json`), otherwise `415`. The transcription, batch and
+   alignment routes also accept `multipart/form-data`; the live PCM routes and
+   `/v1/ui/upload`, whose bodies are raw bytes, are exempt.
+
+Errors use the usual `{"error":{"message":...,"type":...}}` shape.
+
+```bash
+curl -H "Authorization: Bearer a-long-random-string" http://127.0.0.1:8080/v1/models
+```
+
+The embedded WebUI cannot send the key, so run with `--no-ui` (or `"ui": false`)
+when a key is set; its same-origin POSTs carry an `Origin` header and are
+refused. A key on the command line is visible to other local users in the
+process list; prefer the config file, and keep that file readable only by you.
+With no key set none of these checks run and behavior is unchanged.
+
 ### Foreground and background operation
 
 The server normally runs in the foreground. Press `Ctrl+C` to request shutdown.

@@ -7,7 +7,7 @@ This OpenAPI document describes the ordinary HTTP server. Parallel-runtime exten
 
 Examples use http://127.0.0.1:8080. Model IDs identify registered server entries; task, mode and input requirements remain model-dependent. Discover declared request options with GET /v1/models?include_params=true. An option listing is not a guarantee that every combination is supported.
 
-The core server has no built-in HTTP authentication. Configuration, model loading and most file paths refer to the server machine.
+By default the core server has no HTTP authentication. Start it with --api-key or the api_key config field and every route except GET /health needs Authorization: Bearer <key> (401 otherwise); it then also refuses requests that carry an Origin header (403, unless listed in cors_origins) and POST bodies whose Content-Type is not application/json (415; multipart/form-data is also accepted on the upload routes). Configuration, model loading and most file paths refer to the server machine.
 
 Requests may wait for a model lock. busy_timeout_ms can shorten the configured ceiling; zero requests no client-side bound but does not remove the server ceiling. Capacity/invalid-request errors return 400, busy/memory errors 503, missing routes 404, disabled management 403, and uncategorized exceptions 500. Some malformed fields and unknown model IDs currently reach that 500 path; clients must not assume every caller error is 400. HTTP errors use an error object with message and type. After SSE headers have been sent, failures use a data frame with type=error instead of changing HTTP status. Success normally ends with data: [DONE]; generic task SSE has no done marker on error.
 
