@@ -184,8 +184,10 @@ build/debug/bin/audiocpp_cli --task gen --family ace_music \
   --seed 42 --out cover.wav
 ```
 
-The score steers the music softly: the model follows its key, metre, tempo and contour, not each
-note. The score of a recording comes from the `sheetsage2` family (audio to ABC), or from any ABC source.
+The score of a recording comes from the `sheetsage2` family (audio to ABC), or from any ABC source;
+its score, with two voices and comments, is accepted as it is. As a check, a CPU cover of a 13-note
+melody at 6 s (4 flow steps, greedy language model) was transcribed back by `sheetsage2` to the same 13
+notes in the same order, where the same prompt without the score gave other notes.
 
 ## Continuing a Song
 
