@@ -827,6 +827,7 @@
     {"name": "sampler_mode", "type": "choice", "label": "Sampler", "default": "ab3", "choices": ["ab3", "euler"]},
     {"name": "loop_depth", "type": "choice", "label": "Language-model loop depth", "default": "2", "choices": ["1", "2", "3"]},
     {"name": "generate_score", "type": "bool", "label": "Generate ABC score", "default": false, "info": "Generate a musical score before the music tokens."},
+    {"name": "score", "type": "text", "lines": 6, "label": "ABC score to cover", "default": "", "info": "Optional ABC score the song covers, in place of the one the model would write. Needs a K: header and one complete bar."},
     {"name": "mem_saver", "type": "bool", "label": "Memory saver", "default": false, "info": "Use CPU text encoding and decoder tiles capped at 64 frames. Trades speed for lower VRAM.", "scope": "session", "session_option": "mem_saver"},
     {"name": "vae_tile_frames", "type": "number", "label": "VAE tile frames", "default": 128, "minimum": 33, "maximum": 128, "step": 1, "precision": 0, "info": "Includes 32 frames of context. Smaller tiles reduce VRAM; memory saver caps this at 64.", "scope": "session", "session_option": "vae_tile_frames"},
     {"name": "vae_direct_output_conv", "type": "bool", "label": "Direct VAE output convolution", "default": false, "info": "Requires CUDA and vae.impl=ggml in the execution plan. Uses slightly more VRAM for faster decoding.", "scope": "session", "session_option": "vae_direct_output_conv"},

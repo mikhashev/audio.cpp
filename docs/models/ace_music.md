@@ -73,7 +73,15 @@ lines from Q4_0 and all eight from Q8_0.
 | `loop_depth` | `1`, `2`, `3` | `2` | Visits to the shared language-model core. |
 | `stream_chunk_policy` | `fixed`, `grow` | `fixed` | Streaming only. Use `grow` to receive the first audio sooner. |
 | `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
-| `generate_score` | bool | `false` | Generate an ABC score before music tokens. |
+| `generate_score` | bool | `false` | Generate an ABC score before music tokens. The score comes back as a `score` artifact. |
+| `score` | ABC text | empty | Cover: an ABC score the song follows, in place of the one the model would write. See "Cover From a Score". |
+| `score_file` | path | empty | File holding the ABC score; ignored when `score` is set. |
+| `source_tokens` | JSON array or comma separated list | empty | Continuation: the music codes of a source song. Needs `source_latents_file`. See "Continuing a Song". |
+| `source_tokens_file` | path | empty | File holding those codes; ignored when `source_tokens` is set. |
+| `source_latents_file` | path | empty | Continuation: the latents of the source song, raw float32, 128 per frame. |
+| `source_start`, `source_end` | float, seconds | `0`, end of the source | Continuation: the section of the source that opens the song, each rounded down to an even frame. A negative `source_end` means the end of the source. |
+| `export_music_tokens` | bool | `false` | Attach the music codes of the song as a `music_tokens` artifact (JSON array of 0-32767). |
+| `export_latents` | bool | `false` | Attach the latents of the song as a `latents` artifact (raw float32, 128 per frame). |
 
 ## Session Options (use with `--session-option`)
 
@@ -158,6 +166,90 @@ Reload the model to apply changes. Strength defaults to 1 and zero disables the 
 
 The adapter merges into the language model at load time. For the HoppouAI adapter, prefix the music
 description with `hoppouai,` to use its published trigger. See the [adapter model card](https://huggingface.co/HoppouAI/ACE-Music-v1-Flash-LM-HoppouAI-LoRA).
+
+## Cover From a Score
+
+`score` gives the language model an ABC score where it would otherwise write its own. The plan is
+written as usual, with the key (`K:`), the metre (`M:`) and the tempo (`Q:`) of the score taken into it
+(`K:C` is `keyscale: C major`, `M:6/8` is `timesignature: 6`, `Q:1/4=100` is `bpm: 100`); a header
+the plan has no spelling for (a church mode, `M:C`) is left to the model. The score is cut after its
+last complete bar, and it needs a `K:` header and one complete bar. Then the music codes are written
+under the score, as under a score the model wrote, and the rest of the pipeline is unchanged.
+
+```bash
+build/debug/bin/audiocpp_cli --task gen --family ace_music \
+  --model ace-music-v1-flash-q8_0.gguf --backend cuda \
+  --text "A short instrumental piano melody." \
+  --request-option duration_sec=30 --request-option score_file=melody.abc \
+  --seed 42 --out cover.wav
+```
+
+The score steers the music softly: the model follows its key, metre, tempo and contour, not each
+note. The score of a recording comes from the `sheetsage2` family (audio to ABC), or from any ABC source.
+
+## Continuing a Song
+
+A continuation opens a song with a section of a source song, as an audio prompt. The request carries
+the music codes of the source (`source_tokens`), its latents (`source_latents_file`) and the section
+(`source_start`, `source_end`). The latents of the section are kept as they are and decode to the
+first seconds of the output; the language model writes on from the codes of the section; the first
+rendered window locks every frame it shares with the section, and the decode of the source up to 10.24 s
+past the section fades into the new part. `duration_sec` is the length of the whole song, section
+included, and must exceed the section. A continuation runs alone: it is refused in a batch of songs.
+
+The codes and the latents of a source come from an earlier run of this model: request
+`export_music_tokens=true` and `export_latents=true` and keep the two artifacts (`--out-dir`
+writes them as `music_tokens.json` and `latents.vae`). acemusic.cpp's `--tokens`/`--latent` outputs are
+the same formats. The recording of a song that did not come from this model needs the VAE encoder and the
+audio tokenizer, which this package does not carry (see below).
+
+```bash
+build/debug/bin/audiocpp_cli --task gen --family ace_music \
+  --model ace-music-v1-flash-q8_0.gguf --backend cuda \
+  --text "A short instrumental piano melody." --request-option duration_sec=60 \
+  --request-option source_tokens_file=song.csv --request-option source_latents_file=song.vae \
+  --request-option source_end=20 --seed 42 --out continued.wav
+```
+
+With the package embedded model spec of a build that is not a deployment build, the new options are
+unknown: pass `--model-spec-override model_specs/ace_music.json`.
+
+## Port From acemusic.cpp
+
+The cover and the continuation are ported from [acemusic.cpp](https://github.com/ServeurpersoCom/acemusic.cpp)
+(MIT, commit dbb04499; notices in `src/models/ace_music/THIRD_PARTY_NOTICES.md`).
+
+| acemusic.cpp | audio.cpp | State |
+|---|---|---|
+| `prompt.h` `lm_score_complete_prefix`, `lm_score_metas`, `lm_plan_lines`, `lm_plan_force` | `score.cpp` | ported, unit tested |
+| `stages.h` plan stage with given values, given score in the layout of a written one | `session.cpp` `plan_song` | ported |
+| `stages.h` music stage resumed from forced codes; `pipeline.h` `pipeline_section` | `session.cpp` `plan_song`, `sample_stage` | ported |
+| `render.h` `render_source`, locked first window, source decode | `session.cpp` `generate_music` (`decode_window`) | ported |
+| `audio-encoder.h`, `neural-codec` (VAE encoder, recording to latents) | none | not ported: package lacks the tensors |
+| `audio-tokenizer.h`, `am-tokenize` (latents to music codes) | none | not ported: package lacks the tensors |
+| `describe.h`, `am-describe` (codes to plan) | none | not ported; needs only the language model, no extra tensors |
+| `sheetsage.h`, `mert.h`, `notation.h`, `am-transcribe` (recording to ABC) | the `sheetsage2` family | already in audio.cpp as a separate family; its ABC artifact is the input of `score` |
+| `request.h` `source_tokens`, `source_start`, `source_end`, `score` | request options above | ported |
+
+Tensors the package lacks: the VAE encoder `ACE-Music-V1-Flash-encoder-BF16.gguf` (301 tensors:
+`in_conv_*`, `seq_blocks.*`, `stream_4096.*`, `post_4096.*`, `proj_*`), the audio tokenizer
+`ACE-Music-V1-Flash-tokenizer-F32.gguf` (309 tensors: a LoRA `lora.N/...` of the language model and the
+`projector.*` of the latents). Transcription is not missing: the `sheetsage2` family turns a recording into
+an ABC score. The describer reads the language model and the plan prompt only.
+
+Not part of acemusic.cpp's request that this port leaves out: `plan`, `music_tokens`, batches of songs
+with a shared prompt, per-stage sampling settings, `lm_seed` apart from `seed`. The seeds follow
+audio.cpp: one `seed` for the language model and the flow noise.
+
+Checked on CPU against acemusic.cpp (Q8_0 files, greedy token choice on both sides so that no draw
+differs, the same plan, 4 flow steps, 6 s): a continuation of a 2 s section of an acemusic.cpp song
+reproduced 147 of 150 codes (the 100 new codes differed at positions 115, 123 and 130 only); the
+audio correlated at 0.9999 over the section (the decode of the source) and at 0.98 to 0.996 over the
+new part. A cover with the same score agreed on fewer codes (16 of 150, as plain text-to-music does:
+12 of 150 under the same conditions), so the two engines pick different codes at near-tied scores and
+only the prompt length (333 tokens for a cover continuation, the same on both sides) and the plan
+fields could be compared exactly. A cover continuation (the score and a 2 s section) agreed on 111 of
+150 codes, the first difference 3 codes after the section.
 
 ## Streaming
 

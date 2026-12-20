@@ -47,6 +47,65 @@
         "required": false
       },
       {
+        "name": "score",
+        "type": "string",
+        "description": "ABC score the song covers, in place of the one the model would write. Needs a K: header and one complete bar; its key, metre and tempo (K:, M:, Q:) steer the plan unless it writes them otherwise. Takes priority over score_file and generate_score.",
+        "required": false
+      },
+      {
+        "name": "score_file",
+        "type": "string",
+        "description": "Path to a file holding the ABC score; ignored when score is set.",
+        "required": false
+      },
+      {
+        "name": "source_tokens",
+        "type": "string",
+        "description": "Continuation: the music codes of a source song as a JSON array or a comma separated list. Needs source_latents_file.",
+        "required": false
+      },
+      {
+        "name": "source_tokens_file",
+        "type": "string",
+        "description": "Path to a file holding the music codes of the source; ignored when source_tokens is set.",
+        "required": false
+      },
+      {
+        "name": "source_latents_file",
+        "type": "string",
+        "description": "Continuation: path to the latents of the source song, raw float32, 128 per frame (the latents artifact of an earlier run).",
+        "required": false
+      },
+      {
+        "name": "source_start",
+        "type": "float",
+        "description": "Continuation: start of the section of the source that opens the song, in seconds, rounded down to an even frame.",
+        "min": 0,
+        "default": 0,
+        "required": false
+      },
+      {
+        "name": "source_end",
+        "type": "float",
+        "description": "Continuation: end of the section of the source that opens the song, in seconds, rounded down to an even frame; negative means the end of the source.",
+        "default": -1,
+        "required": false
+      },
+      {
+        "name": "export_music_tokens",
+        "type": "bool",
+        "description": "Attach the music codes of the song as a music_tokens artifact (JSON array).",
+        "default": false,
+        "required": false
+      },
+      {
+        "name": "export_latents",
+        "type": "bool",
+        "description": "Attach the latents of the song as a latents artifact (raw float32, 128 per frame), the source of a later continuation.",
+        "default": false,
+        "required": false
+      },
+      {
         "name": "stream_chunk_policy",
         "type": "enum",
         "description": "Streaming only. Fixed uses stream_frames_per_event throughout. Grow starts at 32 music tokens and doubles up to that limit.",

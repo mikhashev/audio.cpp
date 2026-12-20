@@ -1928,6 +1928,7 @@ if (yingmusic_singer_plus IN_LIST AUDIOCPP_LINKED_MODELS)
 endif()
 
 if(ace_music IN_LIST AUDIOCPP_LINKED_MODELS)
+    add_engine_test(ace_music_score_test tests/ace_music/score_test.cpp)
     add_engine_test_target(ace_music_reference tests/ace_music/reference.cpp)
     target_sources(ace_music_reference PRIVATE app/cli/args.cpp)
     target_include_directories(ace_music_reference PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
