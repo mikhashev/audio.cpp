@@ -79,6 +79,9 @@ struct ServerConfig {
     std::string host = "127.0.0.1";
     int port = 8080;
     std::string cors_origins = "";
+    // Non-empty: every route but GET /health needs `Authorization: Bearer <api_key>`
+    // (see request_guard.h). Empty keeps the server open, as before.
+    std::string api_key;
     bool ui_enabled = true;
     // Whether the UI was asked for (--ui, or "ui": true in the config file) rather
     // than on by default.
@@ -144,6 +147,8 @@ struct ServerConfig {
 };
 
 engine::core::BackendType parse_server_backend(const std::string & value);
+// Throws when the key could not be sent as a header value (whitespace, control or non-ASCII characters).
+void validate_api_key(const std::string & api_key);
 ServerConfig parse_server_config(const std::filesystem::path & path, bool parallel_jobs = false);
 void resolve_server_devices(ServerConfig & config);
 void resolve_server_devices(

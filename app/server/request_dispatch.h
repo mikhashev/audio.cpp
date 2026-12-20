@@ -3,6 +3,7 @@
 #include "busy_guard.h"
 #include "cors.h"
 #include "model_memory.h"
+#include "request_guard.h"
 #include "server_protocol.h"
 
 #include "engine/framework/debug/trace.h"
@@ -27,7 +28,10 @@ struct RequestDispatcher {
     const std::string allowed_origin = state.get_allowed_origin(request);
     try {
       log_request_body_if_enabled(state.config_, request);
-      if (request.method == "OPTIONS" &&
+      if (auto denied = check_request_guard(state.config_, request,
+                                            !allowed_origin.empty())) {
+        response = std::move(*denied);
+      } else if (request.method == "OPTIONS" &&
           (!allowed_origin.empty() || state.config_.ui_enabled)) {
         response.status = 204;
         response.content_type = "text/plain";

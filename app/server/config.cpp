@@ -243,6 +243,16 @@ engine::core::BackendType parse_server_backend(const std::string & value) {
     return backend;
 }
 
+void validate_api_key(const std::string & api_key) {
+    for (const char ch : api_key) {
+        const unsigned char uch = static_cast<unsigned char>(ch);
+        if (uch <= 0x20 || uch >= 0x7f) {
+            throw std::runtime_error(
+                "api_key must contain only printable ASCII characters without spaces");
+        }
+    }
+}
+
 ServerConfig parse_server_config(const std::filesystem::path & path, bool parallel_jobs) {
     const auto root = engine::io::json::parse_file(path);
     const auto base = path.parent_path();
@@ -275,6 +285,14 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         }
     }
     (void) CorsOriginPolicy::parse(config.cors_origins);
+    if (const auto * value = root.find("api_key")) {
+        // A key that is silently ignored would leave the server open.
+        if (!value->is_string()) {
+            throw std::runtime_error("server api_key must be a string");
+        }
+        config.api_key = value->as_string();
+    }
+    validate_api_key(config.api_key);
     config.ui_enabled = engine::io::json::optional_bool(root, "ui", config.ui_enabled);
     config.ui_requested = engine::io::json::optional_bool(root, "ui", false);
     config.ui_management = engine::io::json::optional_bool(root, "ui_management", config.ui_management);

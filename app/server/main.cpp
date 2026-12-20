@@ -146,7 +146,7 @@ void print_help() {
         << "                [--load-option key=value] [--session-option key=value] [--request-option key=value]\n"
         << "                [--voice-ref <wav>] [--reference-text <text>] [--voice-id <id>]\n"
         << "                [--log] [--log-file <path>] [--load-progress 0|1]\n"
-        << "                [--cors-origins <origins>] [--resample-kernel-cache-mb <mb>]\n"
+        << "                [--cors-origins <origins>] [--api-key <key>] [--resample-kernel-cache-mb <mb>]\n"
         << "  --version                        print build version, commit, compiler, platform, and enabled backends\n"
         << "  --parallel-jobs                  opt into the experimental parallel runtime; per-model slots default to 1\n"
         << "  --ui                             serve the embedded WebUI\n"
@@ -190,6 +190,11 @@ void print_help() {
         << "  --frontend-option key=value      listener-specific option; may be repeated\n"
         << "  --cors-origins <origins>         experimental; disabled by default. Use \"*\" or a\n"
         << "                                   comma-separated list of http(s)://host[:port] origins\n"
+        << "  --api-key <key>                  require \"Authorization: Bearer <key>\" on every route except\n"
+        << "                                   GET /health; also refuses requests with an Origin header\n"
+        << "                                   and POST bodies that are not application/json; overrides\n"
+        << "                                   config api_key; default none (no authentication). The\n"
+        << "                                   embedded WebUI cannot send the key; use --no-ui\n"
         << "  --load-progress 0|1              with --log/--log-file, emit model-load progress keys\n"
         << "                                   (runtime.load.phase, <store>.weights.upload_progress,\n"
         << "                                   server.load.progress); default 0 (no new log lines)\n"
@@ -334,6 +339,10 @@ int main(int argc, char ** argv) {
         if (const auto cors_origins = arg_value(argc, argv, "--cors-origins")) {
             config.cors_origins = *cors_origins;
         }
+        if (const auto api_key = arg_value(argc, argv, "--api-key")) {
+            config.api_key = *api_key;
+        }
+        minitts::server::validate_api_key(config.api_key);
         if (const auto backend = arg_value(argc, argv, "--backend")) {
             config.backend = minitts::server::parse_server_backend(*backend);
             config.backend_explicit = true;
