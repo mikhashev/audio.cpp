@@ -199,6 +199,12 @@ rendered window locks every frame it shares with the section, and the decode of 
 past the section fades into the new part. `duration_sec` is the length of the whole song, section
 included, and must exceed the section. A continuation runs alone: it is refused in a batch of songs.
 
+A server reads no file a request names: it takes `score` and `source_tokens` inline and the latents as a
+request artifact with the id `source_latents` (raw float32, `payload` base64); `score_file`,
+`source_tokens_file` and `source_latents_file` are for the command line, which bounds them (256 KiB, 1 MiB,
+24576 frames of latents), refuses network and device paths and takes regular files only. `source_start`
+must not be negative, and `source_end` is not negative either (-1 is the end of the source).
+
 The codes and the latents of a source come from an earlier run of this model: request
 `export_music_tokens=true` and `export_latents=true` and keep the two artifacts (`--out-dir`
 writes them as `music_tokens.json` and `latents.vae`). acemusic.cpp's `--tokens`/`--latent` outputs are

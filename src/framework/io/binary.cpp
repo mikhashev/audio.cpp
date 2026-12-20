@@ -28,7 +28,12 @@ std::vector<T> read_typed_file(const std::filesystem::path & path) {
         throw std::runtime_error("failed to open binary file: " + path.string());
     }
     input.seekg(0, std::ios::end);
-    const auto size = static_cast<size_t>(input.tellg());
+    // tellg() is -1 for a stream that has no size (a device, a pipe); that is no size_t.
+    const auto end = input.tellg();
+    if (end < 0) {
+        throw std::runtime_error("binary file has no size: " + path.string());
+    }
+    const auto size = static_cast<size_t>(end);
     input.seekg(0, std::ios::beg);
     if (size % sizeof(T) != 0) {
         throw std::runtime_error("binary file has invalid size for requested element type: " + path.string());
@@ -214,7 +219,12 @@ BinaryBlob read_binary_blob(const std::filesystem::path & path, bool require_map
         throw std::runtime_error("failed to open binary file: " + path.string());
     }
     input.seekg(0, std::ios::end);
-    const auto size = static_cast<size_t>(input.tellg());
+    // tellg() is -1 for a stream that has no size (a device, a pipe); that is no size_t.
+    const auto end = input.tellg();
+    if (end < 0) {
+        throw std::runtime_error("binary file has no size: " + path.string());
+    }
+    const auto size = static_cast<size_t>(end);
     input.seekg(0, std::ios::beg);
     std::vector<std::byte> bytes(size);
     if (size > 0) {

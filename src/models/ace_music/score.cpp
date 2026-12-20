@@ -5,6 +5,8 @@
 // See THIRD_PARTY_NOTICES.md in this directory.
 #include "engine/models/ace_music/score.h"
 
+#include "engine/framework/runtime/errors.h"
+
 #include <array>
 #include <cctype>
 #include <cmath>
@@ -159,10 +161,23 @@ ScoreMetas score_metas(const std::string & score) {
             metas.keyscale = value.substr(0, 1) + (at == 2 ? (value[1] == 'b' ? "\xE2\x99\xAD" : "#") : "") +
                              (minor ? " minor" : " major");
     }
+    // A number of the metre or the tempo has a few digits: a longer one is no music and is refused, not parsed.
+    const auto bounded = [](const std::string & digits, size_t most, const char * field) {
+        if (digits.size() > most)
+            throw runtime::InvalidRequestError(std::string("ACE Music score ") + field + " header holds a number of more than " +
+                                               std::to_string(most) + " digits");
+    };
     size_t slash = 0;
     if (score_header(score, "M:", &value) && (slash = value.find('/')) != std::string::npos &&
-        all_digits(value.substr(0, slash)) && all_digits(value.substr(slash + 1)))
-        metas.timesignature = value.substr(0, slash);
+        all_digits(value.substr(0, slash)) && all_digits(value.substr(slash + 1))) {
+        const auto num = value.substr(0, slash);
+        const auto den = value.substr(slash + 1);
+        bounded(num, 3, "M:");
+        bounded(den, 3, "M:");
+        if (std::atoi(num.c_str()) < 1 || std::atoi(den.c_str()) < 1)
+            throw runtime::InvalidRequestError("ACE Music score M: header needs a metre of positive numbers, not " + value);
+        metas.timesignature = num;
+    }
     size_t equal = 0;
     if (score_header(score, "Q:", &value) && (slash = value.find('/')) != std::string::npos &&
         (equal = value.find('=')) != std::string::npos && equal > slash) {
@@ -173,8 +188,18 @@ ScoreMetas score_metas(const std::string & score) {
         const bool whole = all_digits(tempo) ||
                            (dot != std::string::npos && all_digits(tempo.substr(0, dot)) && all_digits(tempo.substr(dot + 1)));
         if (all_digits(num) && all_digits(den) && whole) {
-            const double quarter = std::atof(tempo.c_str()) * 4 * std::atof(num.c_str()) / std::atof(den.c_str());
-            char buffer[32];
+            bounded(num, 4, "Q:");
+            bounded(den, 4, "Q:");
+            bounded(tempo, 9, "Q:");
+            const double numerator = std::atof(num.c_str()), denominator = std::atof(den.c_str());
+            if (numerator <= 0 || denominator <= 0)
+                throw runtime::InvalidRequestError("ACE Music score Q: header needs a note length of positive numbers, not " +
+                                                   num + "/" + den);
+            const double quarter = std::atof(tempo.c_str()) * 4 * numerator / denominator;
+            if (!std::isfinite(quarter) || quarter <= 0 || quarter > 10000)
+                throw runtime::InvalidRequestError("ACE Music score Q: header gives a tempo of " + std::to_string(quarter) +
+                                                   " quarter notes a minute, outside (0, 10000]");
+            char buffer[64];
             std::snprintf(buffer, sizeof(buffer), quarter == std::floor(quarter) ? "%.0f" : "%.1f", quarter);
             metas.bpm = buffer;
         }
