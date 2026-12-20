@@ -27,9 +27,14 @@ struct RequestDispatcher {
     HttpResponse response;
     const std::string allowed_origin = state.get_allowed_origin(request);
     try {
-      log_request_body_if_enabled(state.config_, request);
-      if (auto denied = check_request_guard(state.config_, request,
-                                            !allowed_origin.empty())) {
+      auto denied = check_request_guard(state.config_, request,
+                                        !allowed_origin.empty());
+      // Only a request the guard let through is logged: a client without the
+      // key must not be able to write into the log.
+      if (!denied) {
+        log_request_body_if_enabled(state.config_, request);
+      }
+      if (denied) {
         response = std::move(*denied);
       } else if (request.method == "OPTIONS" &&
           (!allowed_origin.empty() || state.config_.ui_enabled)) {

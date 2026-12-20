@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 
@@ -20,6 +21,20 @@ inline std::string lower_ascii(std::string_view value) {
         return static_cast<char>(std::tolower(ch));
     });
     return out;
+}
+
+// ASCII case-insensitive equality of `value` and the lower-case `lower`; allocates nothing.
+inline bool equals_lower_ascii(std::string_view value, std::string_view lower) noexcept {
+    if (value.size() != lower.size()) {
+        return false;
+    }
+    for (size_t i = 0; i < value.size(); ++i) {
+        const unsigned char ch = static_cast<unsigned char>(value[i]);
+        if ((ch >= 'A' && ch <= 'Z' ? ch + ('a' - 'A') : ch) != static_cast<unsigned char>(lower[i])) {
+            return false;
+        }
+    }
+    return true;
 }
 
 inline std::string_view trim_ascii(std::string_view value) noexcept {
@@ -60,20 +75,33 @@ inline bool is_json_media_type(std::string_view media_type) noexcept {
 
 }  // namespace request_guard_detail
 
-// No early exit on the first differing byte; the length is not hidden.
+// No early exit on the first differing byte; the length is not hidden. The
+// accumulator is volatile so that an optimiser cannot see that a nonzero
+// difference stays nonzero and leave the loop early.
 inline bool constant_time_equals(std::string_view a, std::string_view b) noexcept {
-    size_t diff = a.size() ^ b.size();
+    volatile size_t diff = a.size() ^ b.size();
     const size_t n = std::max(a.size(), b.size());
     for (size_t i = 0; i < n; ++i) {
         const unsigned char ca = i < a.size() ? static_cast<unsigned char>(a[i]) : 0;
         const unsigned char cb = i < b.size() ? static_cast<unsigned char>(b[i]) : 0;
-        diff |= static_cast<size_t>(ca ^ cb);
+        diff = diff | static_cast<size_t>(ca ^ cb);
     }
     return diff == 0;
 }
 
+// The value after --api-key: a key must follow the flag. `--api-key` last on the
+// command line, or followed by another flag or an empty word, would otherwise
+// start a server with no authentication at all; refuse it instead.
+inline std::string api_key_argument(const std::optional<std::string> & value) {
+    if (!value.has_value() || value->empty() || value->rfind("--", 0) == 0) {
+        throw std::runtime_error("--api-key requires a non-empty key");
+    }
+    return *value;
+}
+
 // `Authorization: Bearer <api_key>`; the scheme is case-insensitive (RFC 9110 11.1).
-inline bool bearer_matches(const HttpRequest & request, std::string_view api_key) noexcept {
+// Not noexcept: looking the header up builds a key string, which can throw.
+inline bool bearer_matches(const HttpRequest & request, std::string_view api_key) {
     const std::string * value = request_guard_detail::header(request, "authorization");
     if (value == nullptr) {
         return false;
@@ -81,7 +109,7 @@ inline bool bearer_matches(const HttpRequest & request, std::string_view api_key
     const std::string_view text = request_guard_detail::trim_ascii(*value);
     constexpr std::string_view scheme = "bearer";
     if (text.size() <= scheme.size() ||
-        request_guard_detail::lower_ascii(text.substr(0, scheme.size())) != scheme) {
+        !request_guard_detail::equals_lower_ascii(text.substr(0, scheme.size()), scheme)) {
         return false;
     }
     const std::string_view rest = text.substr(scheme.size());
@@ -92,7 +120,9 @@ inline bool bearer_matches(const HttpRequest & request, std::string_view api_key
 }
 
 // Guard for a server started with --api-key / "api_key"; with no key it does nothing.
-// GET /health and the OPTIONS preflight (no credentials, runs nothing) pass; every
+// GET /health and an OPTIONS preflight that the server answers itself (a listed
+// CORS origin, or the UI on; no credentials, runs nothing) pass. Any other OPTIONS
+// is answered 405 here and never reaches a frontend or an extra route. Every
 // other request needs, in this order: no Origin header unless `origin_allowed` (a
 // browser page; 403), the bearer key (401), and on a POST with a body a JSON
 // Content-Type (415). Returns the refusing response, or nullopt to proceed.
@@ -103,8 +133,18 @@ inline std::optional<HttpResponse> check_request_guard(
     if (config.api_key.empty()) {
         return std::nullopt;
     }
-    if (request.method == "OPTIONS" || (request.method == "GET" && request.path == "/health")) {
+    if (request.method == "GET" && request.path == "/health") {
         return std::nullopt;
+    }
+    if (request.method == "OPTIONS") {
+        // The dispatcher answers a preflight itself when origin_allowed or the UI is on.
+        if (origin_allowed || config.ui_enabled) {
+            return std::nullopt;
+        }
+        auto response = error_response(
+            405, "OPTIONS is not served; no CORS origin is configured", "invalid_request_error");
+        response.headers["Allow"] = "GET, POST";
+        return response;
     }
 
     const std::string * origin = request_guard_detail::header(request, "origin");

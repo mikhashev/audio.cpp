@@ -2,6 +2,7 @@
 #include "cors.h"
 #include "http.h"
 #include "omp_threads.h"
+#include "request_guard.h"
 #include "runtime.h"
 #include "parallel_runtime.h"
 #include "parallel_http.h"
@@ -339,8 +340,8 @@ int main(int argc, char ** argv) {
         if (const auto cors_origins = arg_value(argc, argv, "--cors-origins")) {
             config.cors_origins = *cors_origins;
         }
-        if (const auto api_key = arg_value(argc, argv, "--api-key")) {
-            config.api_key = *api_key;
+        if (has_arg(argc, argv, "--api-key")) {
+            config.api_key = minitts::server::api_key_argument(arg_value(argc, argv, "--api-key"));
         }
         minitts::server::validate_api_key(config.api_key);
         if (const auto backend = arg_value(argc, argv, "--backend")) {
