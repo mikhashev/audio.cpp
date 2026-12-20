@@ -2724,6 +2724,7 @@ audiocpp_add_model(ace_music
         src/models/ace_music/language_model.cpp
         src/models/ace_music/lyric_language.cpp
         src/models/ace_music/render.cpp
+        src/models/ace_music/request_input.cpp
         src/models/ace_music/score.cpp
         src/models/ace_music/session.cpp
         src/models/ace_music/text_encoders.cpp

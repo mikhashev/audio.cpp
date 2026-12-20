@@ -5,6 +5,7 @@
 #include "engine/models/ace_music/decoder.h"
 #include "engine/models/ace_music/language_model.h"
 #include "engine/models/ace_music/render.h"
+#include "engine/models/ace_music/request_input.h"
 #include "engine/models/ace_music/score.h"
 
 #include "engine/framework/debug/profiler.h"
@@ -43,45 +44,21 @@ namespace {
 constexpr const char * kFamily = "ace_music";
 constexpr int64_t kMaxWindowFrames = 768;
 
-constexpr int64_t kMusicCodes = 32768;
-constexpr int64_t kCodeRate = 25;
-constexpr int64_t kLatentChannels = 128;
 // Frames a window shares with the previous one; the source of a continuation
 // decodes this far past its section so that the new part fades into it.
 constexpr int64_t kSourceTail = 256;
 
-// Music codes as a JSON array or a comma separated list, the two formats the
-// engines exchange them in.
-std::vector<int32_t> parse_music_codes(const std::string & text, const std::string & option) {
-    std::vector<int32_t> codes;
-    const char * p = text.c_str();
-    while (*p) {
-        while (*p == ',' || *p == '[' || *p == ']' || *p == ' ' || *p == '\n' || *p == '\r' || *p == '\t')
-            ++p;
-        if (!*p)
-            break;
-        char * end = nullptr;
-        const long value = std::strtol(p, &end, 10);
-        if (end == p || value < 0 || value >= kMusicCodes)
-            throw runtime::InvalidRequestError("ACE Music " + option + " must hold music codes in [0, 32768)");
-        codes.push_back(static_cast<int32_t>(value));
-        p = end;
-    }
-    if (codes.empty())
-        throw runtime::InvalidRequestError("ACE Music " + option + " holds no music code");
-    return codes;
-}
-
+// The inline option, or the file the _file option names; a file is read under
+// the limits of read_request_file (never in a server).
 std::string text_option_or_file(const std::unordered_map<std::string, std::string> & options,
-                                const std::string & inline_name, const std::string & file_name) {
-    if (const auto value = runtime::find_option(options, {inline_name}); value && !value->empty())
+                                const std::string & inline_name, const std::string & file_name, uint64_t max_bytes) {
+    if (const auto value = runtime::find_option(options, {inline_name}); value && !value->empty()) {
+        if (value->size() > max_bytes)
+            throw runtime::InvalidRequestError("ACE Music " + inline_name + " is larger than " + std::to_string(max_bytes) + " bytes");
         return *value;
-    if (const auto file = runtime::find_option(options, {file_name}); file && !file->empty()) {
-        const std::filesystem::path path(*file);
-        if (!io::is_existing_file(path))
-            throw runtime::InvalidRequestError("ACE Music " + file_name + " does not exist: " + path.string());
-        return io::read_text_file(path);
     }
+    if (const auto file = runtime::find_option(options, {file_name}); file && !file->empty())
+        return read_request_text_file(file_name, *file, max_bytes);
     return {};
 }
 
@@ -446,7 +423,7 @@ private:
         if (duration > 600 || duration < .08 || steps < 1)
             throw runtime::InvalidRequestError("ACE Music duration_sec must be 0.08–600 and num_inference_steps must be positive");
         // A cover: an ABC score given in place of the one the model would write.
-        std::string given_score = strip_text(text_option_or_file(request.options, "score", "score_file"));
+        std::string given_score = strip_text(text_option_or_file(request.options, "score", "score_file", kMaxScoreBytes));
         PlanGiven given;
         if (!given_score.empty()) {
             given_score = score_complete_prefix(given_score + "\n");
@@ -459,32 +436,31 @@ private:
         }
         const bool use_abc = score || !given_score.empty();
         // A continuation: a section of a source song opens the music codes.
-        const auto source_codes_text = text_option_or_file(request.options, "source_tokens", "source_tokens_file");
+        const auto source_codes_text = text_option_or_file(request.options, "source_tokens", "source_tokens_file", kMaxSourceTokensBytes);
         std::vector<int32_t> section;
         std::vector<float> source;
         if (!source_codes_text.empty()) {
-            const auto latents_file = runtime::find_option(request.options, {"source_latents_file"}).value_or("");
-            if (latents_file.empty())
-                throw runtime::InvalidRequestError("ACE Music source_tokens needs source_latents_file, the latents of the source song");
-            const std::filesystem::path path(latents_file);
-            if (!io::is_existing_file(path))
-                throw runtime::InvalidRequestError("ACE Music source_latents_file does not exist: " + path.string());
-            auto latents = io::read_f32_file(path);
-            if (latents.empty() || latents.size() % kLatentChannels)
-                throw runtime::InvalidRequestError("ACE Music source_latents_file must be raw float32 latents, 128 per frame");
+            // The latents of the source come as an artifact of the request, which a server takes inline,
+            // or as the file source_latents_file names, which a command line takes.
+            std::vector<float> latents;
+            const auto artifact = std::find_if(request.input_artifacts.begin(), request.input_artifacts.end(),
+                                               [](const runtime::VoiceArtifact & item) { return item.id == "source_latents"; });
+            if (artifact != request.input_artifacts.end()) {
+                latents = latents_from_bytes(artifact->payload, "source_latents artifact");
+            } else {
+                const auto latents_file = runtime::find_option(request.options, {"source_latents_file"}).value_or("");
+                if (latents_file.empty())
+                    throw runtime::InvalidRequestError("ACE Music source_tokens needs the latents of the source song: "
+                                                       "a source_latents artifact, or source_latents_file on a command line");
+                latents = latents_from_bytes(read_request_file("source_latents_file", latents_file, kMaxSourceLatentsBytes),
+                                             "source_latents_file");
+            }
             const auto codes = parse_music_codes(source_codes_text, "source_tokens");
             const auto frames = static_cast<int64_t>(latents.size() / kLatentChannels);
             const auto available = std::min<int64_t>(static_cast<int64_t>(codes.size()), frames);
-            const auto from = runtime::parse_finite_float_option(request.options, {"source_start"}).value_or(0.0F);
-            const auto to = runtime::parse_finite_float_option(request.options, {"source_end"}).value_or(-1.0F);
-            auto first = from > 0 ? static_cast<int64_t>(std::floor(from * kCodeRate)) : int64_t{0};
-            auto last = to < 0 ? available : static_cast<int64_t>(std::floor(to * kCodeRate));
-            // The section starts and ends on an even frame, as the decoder's frame pairs do.
-            first = std::min(first, available) / 2 * 2;
-            last = std::min(last, available);
-            last = first + (last > first ? last - first : 0) / 2 * 2;
-            if (last <= first)
-                throw runtime::InvalidRequestError("ACE Music source_start and source_end leave an empty section of the source");
+            const auto range = source_section(runtime::parse_finite_float_option(request.options, {"source_start"}),
+                                              runtime::parse_finite_float_option(request.options, {"source_end"}), available);
+            const auto first = range.first, last = range.last;
             section.assign(codes.begin() + first, codes.begin() + last);
             // The section and the tail the new part fades out of.
             const auto tail_end = std::min(last + kSourceTail, frames);
@@ -499,6 +475,14 @@ private:
         const auto chat = "<|im_start|>system\n# Instruction\nGenerate audio semantic tokens based on the given conditions:<|im_end|>\n"
             "<|im_start|>user\n" + user + "\n\n# Reference\nnone\nuse_abc: " + (use_abc ? "true" : "false") +
             "<|im_end|>\n<|im_start|>assistant\n";
+        // What a request can be refused for before any language model work: the length of the song
+        // against the source section, and the prompt known so far against the context.
+        const auto maximum = static_cast<int64_t>(std::floor(duration * 25));
+        if (!section.empty() && maximum <= static_cast<int64_t>(section.size()))
+            throw runtime::InvalidRequestError("ACE Music duration_sec must exceed the length of the source section");
+        const auto known_prompt = chat + (given_score.empty() ? std::string() : "\n<abc>\n" + given_score + "\n</abc>");
+        if (static_cast<int64_t>(assets_->lm_tokenizer->encode(known_prompt, true).size()) + maximum > 24576)
+            throw runtime::InvalidRequestError("ACE Music prompt and generation exceed the 24576-token context");
         io::ConfigMap metadata;
         const auto duration_text = io::json::stringify_number(duration);
         given.duration = duration_text;
@@ -567,9 +551,6 @@ private:
             used_score = abc.substr(0, end);
         }
         prefix += "\n\n";
-        const auto maximum = static_cast<int64_t>(std::floor(duration * 25));
-        if (!section.empty() && maximum <= static_cast<int64_t>(section.size()))
-            throw runtime::InvalidRequestError("ACE Music duration_sec must exceed the length of the source section");
         Song song;
         song.prefix = std::move(prefix);
         song.solver = solver;
@@ -619,7 +600,9 @@ private:
             auto & committed = song.committed;
             auto & pending = song.pending;
             const auto stable_samples = static_cast<size_t>((stable_end * 1920 - committed) * 2);
-            const auto fade = pending.size() / 2;
+            // The fade is over by the end of the window, however short the window is.
+            const auto fade = static_cast<size_t>(crossfade_frames(static_cast<int64_t>(pending.size() / 2),
+                                                                   end * 1920 - committed));
             size_t offset = 0;
             std::vector<float> next_pending;
             decoder_->decode(latent, committed - start * 1920, [&](const std::vector<float> & piece) {
@@ -640,9 +623,8 @@ private:
         };
         const auto render = [&](Song & song, const RenderRequest & window, int64_t start, int64_t end, bool final) {
             const auto latent = render_latents(*dit_, song.text, silence_, window);
-            // Keep half of a short window for the next crossfade.
-            const auto holdback = std::min(max_overlap, (end - start) / 2);
-            const auto stable_end = final ? end : end - holdback;
+            // Keep half of a short window for the next crossfade, but never fall behind what is committed.
+            const auto stable_end = window_stable_end(song.committed / 1920, start, end, max_overlap, final);
             decode_window(song, latent, start, end, stable_end, final);
             auto & retained = song.retained;
             retained.resize(static_cast<size_t>(start * 128));

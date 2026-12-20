@@ -14,6 +14,7 @@
 #include "engine/framework/core/backend.h"
 #include "engine/framework/core/load_progress.h"
 #include "engine/framework/debug/trace.h"
+#include "engine/framework/runtime/local_files.h"
 
 #include <atomic>
 #include <csignal>
@@ -243,6 +244,8 @@ void print_help() {
 }  // namespace
 
 int main(int argc, char ** argv) {
+    // A caller of the server chooses the request, so a path in it is not read from this machine (ACE Music score_file).
+    engine::runtime::set_request_local_files_allowed(false);
     try {
         if (has_arg(argc, argv, "--list-devices")) {
             if (has_arg(argc, argv, "--json")) {

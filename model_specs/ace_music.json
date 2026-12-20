@@ -55,31 +55,31 @@
       {
         "name": "score_file",
         "type": "string",
-        "description": "Path to a file holding the ABC score; ignored when score is set.",
+        "description": "Command line only: path to a local file (at most 256 KiB) holding the ABC score; ignored when score is set. A server refuses it: send score.",
         "required": false
       },
       {
         "name": "source_tokens",
         "type": "string",
-        "description": "Continuation: the music codes of a source song as a JSON array or a comma separated list. Needs source_latents_file.",
+        "description": "Continuation: the music codes of a source song as a JSON array or a comma separated list. Needs the latents: a source_latents artifact, or source_latents_file on a command line.",
         "required": false
       },
       {
         "name": "source_tokens_file",
         "type": "string",
-        "description": "Path to a file holding the music codes of the source; ignored when source_tokens is set.",
+        "description": "Command line only: path to a local file (at most 1 MiB) holding the music codes of the source; ignored when source_tokens is set. A server refuses it: send source_tokens.",
         "required": false
       },
       {
         "name": "source_latents_file",
         "type": "string",
-        "description": "Continuation: path to the latents of the source song, raw float32, 128 per frame (the latents artifact of an earlier run).",
+        "description": "Continuation, command line only: path to a local file with the latents of the source song, raw float32, 128 per frame, finite, at most 24576 frames (the latents artifact of an earlier run). A server refuses it: send the latents as a request artifact with id source_latents.",
         "required": false
       },
       {
         "name": "source_start",
         "type": "float",
-        "description": "Continuation: start of the section of the source that opens the song, in seconds, rounded down to an even frame.",
+        "description": "Continuation: start of the section of the source that opens the song, in seconds, not negative, rounded down to an even frame.",
         "min": 0,
         "default": 0,
         "required": false
