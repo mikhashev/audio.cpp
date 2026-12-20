@@ -4,12 +4,18 @@
 #include "request_guard.h"
 #include "runtime.h"
 
+#include "engine/framework/debug/trace.h"
+
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -175,8 +181,18 @@ void verify_key(const std::string & label) {
         require_passes(state, request("POST", "/v1/ui/upload", {auth, {"content-type", "application/octet-stream"}}, "x"), label + " raw upload route");
     }
 
-    // The OPTIONS preflight carries no credentials and runs nothing.
-    require_passes(state, request("OPTIONS", "/v1/models", {{"origin", "https://evil.example"}}), label + " OPTIONS");
+    // No CORS origin and no UI: nothing here answers a preflight, so an OPTIONS never reaches a
+    // frontend or an extra route, with the key or without it.
+    for (const auto & headers : {std::vector<std::pair<const std::string, std::string>>{{"origin", "https://evil.example"}},
+                                 std::vector<std::pair<const std::string, std::string>>{},
+                                 std::vector<std::pair<const std::string, std::string>>{auth}}) {
+        srv::HttpRequest req = request("OPTIONS", "/v1/models");
+        req.headers.insert(headers.begin(), headers.end());
+        const auto res = state.handle(req);
+        require_status(res, 405, label + " OPTIONS without a configured origin");
+        require_error_shape(res, "invalid_request_error", label + " OPTIONS shape");
+        require(res.headers.find("Allow") != res.headers.end(), label + " OPTIONS without Allow");
+    }
 }
 
 template <typename State>
@@ -193,6 +209,82 @@ void verify_key_with_cors(const std::string & label) {
     require_status(
         state.handle(request("GET", "/v1/models", {{"origin", "http://localhost:3001"}, auth})),
         403, label + " unlisted origin with key");
+    // The preflight of a listed origin is answered without the key; any other OPTIONS is not served.
+    require_status(
+        state.handle(request("OPTIONS", "/v1/models", {{"origin", "http://localhost:3000"}})),
+        204, label + " preflight of a listed origin");
+    require_status(
+        state.handle(request("OPTIONS", "/v1/models", {{"origin", "http://localhost:3001"}})),
+        405, label + " preflight of an unlisted origin");
+    require_status(state.handle(request("OPTIONS", "/v1/models")), 405, label + " OPTIONS without Origin");
+}
+
+struct LogCapture {
+    std::mutex mutex;
+    std::string text;
+};
+
+void capture_log(engine::debug::LogLevel, const char * text, void * user_data) {
+    auto * capture = static_cast<LogCapture *>(user_data);
+    std::lock_guard<std::mutex> lock(capture->mutex);
+    capture->text += text;
+    capture->text += '\n';
+}
+
+// A client without the key must not be able to write into the log: the body of a
+// request is logged after the guard, and only if the guard lets it through.
+template <typename State>
+void verify_request_body_log(const std::string & label) {
+    auto config = make_config(kKey);
+    config.log_request_body = true;
+    State state(config, std::filesystem::current_path());
+    LogCapture capture;
+    engine::debug::set_log_callback(&capture_log, &capture);
+    const auto body = std::string("{\"marker\":\"unauthenticated-body-marker\"}");
+    const auto json = std::make_pair(std::string("content-type"), std::string("application/json"));
+    const auto logged = [&] {
+        std::lock_guard<std::mutex> lock(capture.mutex);
+        return capture.text.find("unauthenticated-body-marker") != std::string::npos;
+    };
+    require_status(state.handle(request("POST", "/v1/tasks/unload_models", {json}, body)), 401, label + " body log: no key");
+    require_status(state.handle(request("POST", "/v1/tasks/unload_models", {json, {"authorization", "Bearer wrong"}}, body)),
+                   401, label + " body log: wrong key");
+    require_status(state.handle(request("POST", "/v1/tasks/unload_models", {json, {"origin", "https://evil.example"}}, body)),
+                   403, label + " body log: page origin");
+    const bool leaked = logged();
+    require(!leaked, label + " a request the guard refused was written to the log");
+    require_passes(state, request("POST", "/v1/tasks/unload_models", {json, {"authorization", kAuth}}, body), label + " body log: right key");
+    const bool kept = logged();
+    engine::debug::set_log_callback(nullptr, nullptr);
+    require(kept, label + " an authenticated request body is no longer logged");
+}
+
+void test_guard_options_with_ui() {
+    // The UI answers the preflight itself, so the guard lets it through.
+    srv::ServerConfig config = make_config(kKey);
+    config.ui_enabled = true;
+    require(!srv::check_request_guard(config, request("OPTIONS", "/v1/models"), false).has_value(), "OPTIONS with the UI on");
+    config.ui_enabled = false;
+    const auto refused = srv::check_request_guard(config, request("OPTIONS", "/v1/models"), false);
+    require(refused.has_value() && refused->status == 405, "OPTIONS with the UI off");
+    // With no key the guard does nothing at all.
+    config.api_key.clear();
+    require(!srv::check_request_guard(config, request("OPTIONS", "/v1/models"), false).has_value(), "OPTIONS with no key");
+}
+
+void test_api_key_argument() {
+    require(srv::api_key_argument(std::string("abc")) == "abc", "a key after --api-key");
+    require(srv::api_key_argument(std::string("k3y-with_symbols.~!")) == "k3y-with_symbols.~!", "a key with symbols");
+    for (const std::optional<std::string> & bad : {std::optional<std::string>(), std::optional<std::string>(""),
+                                                   std::optional<std::string>("--port"), std::optional<std::string>("--")}) {
+        bool threw = false;
+        try {
+            (void) srv::api_key_argument(bad);
+        } catch (const std::runtime_error &) {
+            threw = true;
+        }
+        require(threw, "--api-key without a key must not start a server with no key");
+    }
 }
 
 void test_primitives() {
@@ -201,6 +293,19 @@ void test_primitives() {
     require(!srv::constant_time_equals("abc", "ab"), "prefix");
     require(!srv::constant_time_equals("", "a"), "empty vs one");
     require(srv::constant_time_equals("", ""), "both empty");
+    require(!srv::constant_time_equals("abc", "abcd"), "longer");
+    require(!srv::constant_time_equals("\xff", ""), "one high byte against empty");
+    require(!srv::constant_time_equals(std::string("a\0b", 3), std::string("a\0c", 3)), "bytes after a NUL");
+    require(srv::constant_time_equals(std::string("a\0b", 3), std::string("a\0b", 3)), "equal with a NUL");
+    {
+        // bearer_matches allocates (the header lookup), so it must be free to throw.
+        const auto req = request("GET", "/v1/models", {{"authorization", "BEARER key"}});
+        static_assert(!noexcept(srv::bearer_matches(req, "key")), "bearer_matches allocates and must not be noexcept");
+        require(srv::bearer_matches(req, "key"), "scheme in capitals");
+        require(!srv::bearer_matches(request("GET", "/", {{"authorization", "BEARE key"}}), "key"), "scheme one letter short");
+        require(!srv::bearer_matches(request("GET", "/", {{"authorization", "BEARERR key"}}), "key"), "scheme one letter long");
+        require(!srv::bearer_matches(request("GET", "/", {{"authorization", "Bearer\x80 key"}}), "key"), "a high byte after the scheme");
+    }
     srv::validate_api_key("");
     srv::validate_api_key(kKey);
     for (const std::string & bad : {"has space", "tab\tkey", "new\nline", "caf\xc3\xa9", "del\x7f"}) {
@@ -258,6 +363,8 @@ void test_json_config() {
 int main() {
     try {
         test_primitives();
+        test_api_key_argument();
+        test_guard_options_with_ui();
         test_json_config();
         verify_no_key<srv::ServerState>("serial");
         verify_no_key<srv::ParallelServerState>("parallel");
@@ -265,6 +372,8 @@ int main() {
         verify_key<srv::ParallelServerState>("parallel");
         verify_key_with_cors<srv::ServerState>("serial");
         verify_key_with_cors<srv::ParallelServerState>("parallel");
+        verify_request_body_log<srv::ServerState>("serial");
+        verify_request_body_log<srv::ParallelServerState>("parallel");
         std::cout << "server api_key tests passed\n";
         return 0;
     } catch (const std::exception & ex) {
