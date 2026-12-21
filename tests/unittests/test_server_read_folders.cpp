@@ -268,7 +268,26 @@ void test_options(const Tree & tree) {
                            "[" + json_string(slashed(tree.inside)) + "," + json_string(slashed(tree.outside)) + "]",
                            "JSON array");
 
+    // Drama 3 previous_takes_file: file lies inside the read folder, its JSON content names audio_path.
+    const auto takes_outside = tree.dpc / "takes_outside.json";
+    const auto takes_inside = tree.dpc / "takes_inside.json";
+    write_file(takes_outside, "[{\"text\":\"hi\",\"audio_path\":" + json_string(slashed(tree.outside)) + "}]");
+    write_file(takes_inside, "[{\"text\":\"hi\",\"audio_path\":" + json_string(slashed(tree.inside)) + "}]");
+    one.check_option("previous_takes_file", slashed(takes_inside));
+    require_option_refused(one, "previous_takes_file", slashed(takes_outside), "previous_takes_file naming outside");
+    require_option_refused(one, "fish_drama3.previous_takes_file", slashed(takes_outside),
+                           "fish_drama3.previous_takes_file naming outside");
+
     engine::runtime::TaskRequest request;
+    // Non-JSON binary artifact payload is skipped before copying to a string.
+    engine::runtime::VoiceArtifact binary;
+    binary.id = "bin";
+    binary.kind = engine::runtime::ArtifactKind::Custom;
+    binary.payload = {std::byte{0x52}, std::byte{0x49}, std::byte{0x46}, std::byte{0x46},
+                      std::byte{0x00}, std::byte{0x01}};
+    request.input_artifacts.push_back(std::move(binary));
+    one.check_request_options(request);
+    request.input_artifacts.clear();
     request.options["noise_file"] = slashed(tree.outside);
     bool refused = false;
     try {
@@ -536,6 +555,22 @@ void verify_server(const Tree & tree, const std::string & label) {
                          label + " take artifact naming a file outside");
     require_reaches_model(post(state, "/v1/tasks/run", take_artifact_body(tree.inside)),
                           label + " take artifact naming a file inside");
+    {
+        const auto takes_outside = tree.dpc / "http_takes_outside.json";
+        const auto takes_inside = tree.dpc / "http_takes_inside.json";
+        write_file(takes_outside, "[{\"text\":\"hi\",\"audio_path\":" + json_string(slashed(tree.outside)) + "}]");
+        write_file(takes_inside, "[{\"text\":\"hi\",\"audio_path\":" + json_string(slashed(tree.inside)) + "}]");
+        require_http_refused(
+            post(state, "/v1/tasks/run",
+                 "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"previous_takes_file\":" +
+                     json_string(slashed(takes_outside)) + "}}"),
+            "options.previous_takes_file", label + " previous_takes_file naming outside");
+        require_reaches_model(
+            post(state, "/v1/tasks/run",
+                 "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"previous_takes_file\":" +
+                     json_string(slashed(takes_inside)) + "}}"),
+            label + " previous_takes_file naming inside");
+    }
     require_reaches_model(
         post(state, "/v1/tasks/run",
              "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"max_active_paths\":\"4\"}}"),
