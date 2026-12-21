@@ -309,6 +309,10 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         if (!value->is_array()) {
             throw std::runtime_error("server read_folders must be an array of directory paths");
         }
+        // An empty list would read as "every file", which nobody writes on purpose.
+        if (value->as_array().empty()) {
+            throw std::runtime_error("server read_folders is empty; name a folder, or leave the key out to read any file");
+        }
         for (const auto & item : value->as_array()) {
             if (!item.is_string() || item.as_string().empty()) {
                 throw std::runtime_error("server read_folders entries must be non-empty strings");

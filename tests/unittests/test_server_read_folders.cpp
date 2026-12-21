@@ -157,6 +157,10 @@ void test_folders(const Tree & tree) {
     for (const char * device : {"NUL", "con.txt", "COM1", "lpt9.wav", "AUX .wav", "CONOUT$"}) {
         require_refused(one, tree.dpc / device, std::string("device name ") + device);
     }
+    for (const wchar_t * device : {L"COM\u00B9", L"com\u00B2.wav", L"LPT\u00B3", L"lpt\u00B9.txt"}) {
+        require_refused(one, tree.dpc / device, "device name with a superscript digit");
+    }
+    require_allowed(one, tree.dpc / L"COM\u00B4", "COM with another superscript is a file");
     // NTFS compares names without case.
     std::string upper = tree.inside.string();
     for (auto & c : upper) {
@@ -205,7 +209,8 @@ void test_options(const Tree & tree) {
     for (const char * key : {"noise_file", "source_audio", "target_voice", "prosody_ref", "style_ref",
                              "semantic_prefix_file", "yue2.semantic_prefix_file", "vibevoice.voice_samples",
                              "reference_audio", "speaker_embedding_path", "vad_model_path", "lora", "yue2.ar_lora",
-                             "export_voice_state_file", "voice_ref"}) {
+                             "export_voice_state_file", "voice_ref", "semantic_prefix_audio",
+                             "yue2.semantic_prefix_audio"}) {
         require(RequestReadFolders::is_path_option(key), std::string("path option ") + key);
     }
     for (const char * key : {"text", "voice", "language", "seed", "reference_text", "lyrics", "abc"}) {
@@ -227,6 +232,24 @@ void test_options(const Tree & tree) {
     require_option_refused(one, "voice_samples", slashed(tree.inside) + "," + slashed(tree.outside), "comma list");
     require_option_refused(one, "voice_samples", slashed(tree.inside) + ",in.bin", "comma list, relative piece");
     one.check_option("speaker_embedding_file", "[" + json_string(slashed(tree.inside)) + "]");
+
+    // semantic_prefix_audio escaped the name rule before (YuE2 opens it as a WAV).
+    one.check_option("semantic_prefix_audio", slashed(tree.inside));
+    require_option_refused(one, "semantic_prefix_audio", slashed(tree.outside), "semantic_prefix_audio outside");
+    require_option_refused(one, "semantic_prefix_audio", "in.bin", "semantic_prefix_audio relative");
+    // Files named inside a JSON option: multi_reference_cond "audio", Drama 3
+    // "audio_path", Plapre pronunciations "audio_file".
+    const auto reference = [&](const char * member, const fs::path & path) {
+        return "[{" + json_string(member) + ":" + json_string(slashed(path)) + ",\"text\":\"hi\"}]";
+    };
+    for (const auto & [key, member] : std::vector<std::pair<const char *, const char *>>{
+             {"multi_reference_cond", "audio"}, {"references", "audio_path"}, {"previous_takes", "audio"},
+             {"pronunciations", "audio_file"}}) {
+        one.check_option(key, reference(member, tree.inside));
+        require_option_refused(one, key, reference(member, tree.outside), std::string(key) + " naming a file outside");
+    }
+    one.check_option("multi_reference_cond", "[{\"text\":" + json_string(slashed(tree.outside)) + "}]");
+    one.check_option("prompt", "[not json " + slashed(tree.outside));
     require_option_refused(one, "speaker_embedding_file",
                            "[" + json_string(slashed(tree.inside)) + "," + json_string(slashed(tree.outside)) + "]",
                            "JSON array");
@@ -263,7 +286,7 @@ void test_config(const Tree & tree) {
     require(srv::read_folders_notice(config).find("limited to 2 read folders") != std::string::npos,
             "notice names the folders");
 
-    for (const std::string & bad : {std::string("\"dpc\""), std::string("[1]"), std::string("[\"\"]")}) {
+    for (const std::string & bad : {std::string("\"dpc\""), std::string("[1]"), std::string("[\"\"]"), std::string("[]")}) {
         write_file(config_path, "{\"ui_management\": true, \"models\": [], \"read_folders\": " + bad + "}");
         bool threw = false;
         try {
@@ -317,6 +340,11 @@ srv::ServerConfig make_config(const std::vector<fs::path> & read_folders, const 
         model.default_request_options["noise_file"] = default_noise;
     }
     config.models.push_back(model);
+    srv::ServerModelConfig live = model;
+    live.id = "live";
+    live.task = "asr";
+    live.mode = "streaming";
+    config.models.push_back(live);
     return config;
 }
 
@@ -348,6 +376,40 @@ void require_http_refused(const std::string & outcome, const std::string & field
             what + ": expected a 400 naming " + field + ", got " + outcome);
     require(outcome.find("audiocpp-read-folders") == std::string::npos && outcome.find(".bin") == std::string::npos,
             what + ": the refusal echoes the path: " + outcome);
+}
+
+std::string url_encoded(const std::string & text) {
+    static const char * hex = "0123456789ABCDEF";
+    std::string out;
+    for (const unsigned char c : text) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out += '%';
+            out.push_back(hex[c >> 4]);
+            out.push_back(hex[c & 15]);
+        }
+    }
+    return out;
+}
+
+// Live transcription with model options in the query: answered before the stream
+// starts, so the body stream is never read.
+template <typename State>
+std::string post_live(State & state, const std::string & options_json) {
+    std::istream pcm(nullptr);
+    srv::HttpRequest request;
+    request.method = "POST";
+    request.path = "/v1/audio/transcriptions/live/details";
+    request.query = "model=live&options=" + url_encoded(options_json);
+    request.body_stream = &pcm;
+    try {
+        const auto response = state.handle(request);
+        return "HTTP " + std::to_string(response.status) + (response.stream_body ? " stream" : "") + ": " +
+               response.body;
+    } catch (const std::exception & error) {
+        return error.what();
+    }
 }
 
 std::string artifact_body(const std::string & path) {
@@ -412,6 +474,27 @@ void verify_server(const Tree & tree, const std::string & label) {
         post(state, "/v1/tasks/run",
              "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"noise_file\":" + json_string(slashed(tree.inside)) + "}}"),
         label + " option inside");
+    require_http_refused(
+        post(state, "/v1/tasks/run",
+             "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"semantic_prefix_audio\":" +
+                 json_string(slashed(tree.outside)) + "}}"),
+        "options.semantic_prefix_audio", label + " semantic_prefix_audio outside");
+    require_reaches_model(
+        post(state, "/v1/tasks/run",
+             "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"semantic_prefix_audio\":" +
+                 json_string(slashed(tree.inside)) + "}}"),
+        label + " semantic_prefix_audio inside");
+    require_http_refused(
+        post(state, "/v1/tasks/run",
+             "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"multi_reference_cond\":" +
+                 json_string("[{\"audio\":" + json_string(slashed(tree.outside)) + ",\"text\":\"hi\"}]") + "}}"),
+        "options.multi_reference_cond", label + " multi_reference_cond naming a file outside");
+    require_http_refused(post_live(state, "{\"noise_file\":" + json_string(slashed(tree.outside)) + "}"),
+                         "options.noise_file", label + " live option outside");
+    {
+        const auto live = post_live(state, "{\"noise_file\":" + json_string(slashed(tree.inside)) + "}");
+        require(live.rfind("HTTP 200 stream", 0) == 0, label + " live option inside did not start the stream: " + live);
+    }
 
     // A path the server configuration supplies is not a request path.
     State configured(make_config({tree.dpc}, slashed(tree.outside)), fs::current_path());
