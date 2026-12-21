@@ -14,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 using namespace engine::models::ace_music;
@@ -90,6 +91,13 @@ void request_input_tests() {
     expect(refused([] { source_section({}, -2.0F, 100); }, "source_end"), "a negative end other than -1");
     expect(refused([] { source_section(2.0F, 1.0F, 100); }, "empty section"), "an end before the start");
     expect(refused([] { source_section(std::numeric_limits<float>::quiet_NaN(), {}, 100); }, "source_start"), "a NaN start");
+    expect(refused([] { source_section({}, std::numeric_limits<float>::quiet_NaN(), 100); }, "source_end"), "a NaN end");
+    expect(refused([] { source_section(1.0F, std::numeric_limits<float>::quiet_NaN(), 100); }, "source_end"), "a NaN end after a start");
+    expect(refused([] { source_section({}, -0.5F, 100); }, "source_end"), "a small negative end");
+    expect(refused([] { source_section({}, -std::numeric_limits<float>::infinity(), 100); }, "source_end"), "a negative infinite end");
+    expect(at({}, std::numeric_limits<float>::infinity(), 100).last == 100, "an infinite end is the end of the source");
+    expect(at(1.0F, -1.0F, 100).first == 24 && at(1.0F, -1.0F, 100).last == 100, "-1 after a start is the end of the source");
+    expect(at({}, 0.5F, 100).last == 12, "a small positive end is still a section");
 
     // Latents: the shape and every value finite.
     const auto latents_bytes = [](size_t floats, float first) {
@@ -153,6 +161,56 @@ void request_input_tests() {
     expect(refused([&] { read_request_file("source_latents_file", name, 1024); }, "not read by a server"), "a server reads no latents file");
     engine::runtime::set_request_local_files_allowed(true);
     expect(read_request_file("source_latents_file", name, 1024).size() == 18, "a client may read files again");
+
+    // An inline value and the file of the same option: one of them, never both, on a client and on a server.
+    {
+        using Options = std::unordered_map<std::string, std::string>;
+        const std::string inline_score = "X:1\nK:G\nG A B c |";
+        expect(text_option_or_file(Options{{"score", inline_score}}, "score", "score_file", 1024) == inline_score,
+               "the inline score alone");
+        expect(text_option_or_file(Options{{"score_file", name}}, "score", "score_file", 1024) == "X:1\nK:C\nC D E F |\n",
+               "the score file alone on a client");
+        expect(text_option_or_file(Options{}, "score", "score_file", 1024).empty(), "no score at all");
+        expect(text_option_or_file(Options{{"score", ""}, {"score_file", name}}, "score", "score_file", 1024).size() == 18,
+               "an empty inline score is no score, so the file is read");
+        expect(text_option_or_file(Options{{"score", inline_score}, {"score_file", ""}}, "score", "score_file", 1024) == inline_score,
+               "an empty score file is no file");
+        expect(refused([&] { text_option_or_file(Options{{"score", inline_score}, {"score_file", name}}, "score", "score_file", 1024); },
+                       "not both"),
+               "a score and a score file are refused");
+        expect(refused([&] {
+                   text_option_or_file(Options{{"source_tokens", "1,2"}, {"source_tokens_file", name}}, "source_tokens",
+                                       "source_tokens_file", 1024);
+               }, "source_tokens or source_tokens_file, not both"),
+               "codes and a codes file are refused");
+        expect(refused([&] { text_option_or_file(Options{{"score", "X"}, {"score_file", (dir / "none").string()}}, "score", "score_file", 1024); },
+                       "not both"),
+               "both are refused before the file is looked at");
+        expect(refused([&] { text_option_or_file(Options{{"score", inline_score}}, "score", "score_file", 4); }, "larger than 4 bytes"),
+               "an inline score over the limit");
+
+        std::vector<std::byte> payload(256 * sizeof(float));
+        expect(source_latents_input(Options{}, &payload).size() == 256, "the latents artifact alone");
+        expect(source_latents_input(Options{{"source_latents_file", ""}}, &payload).size() == 256, "an empty latents file is no file");
+        expect(refused([&] { source_latents_input(Options{{"source_latents_file", name}}, &payload); }, "not both"),
+               "a latents artifact and a latents file are refused");
+        expect(refused([&] { source_latents_input(Options{}, nullptr); }, "needs the latents"), "no latents at all");
+        expect(refused([&] { source_latents_input(Options{{"source_latents_file", name}}, nullptr); }, "128 per frame"),
+               "the latents file alone is read on a client");
+
+        engine::runtime::set_request_local_files_allowed(false);
+        expect(refused([&] { text_option_or_file(Options{{"score", inline_score}, {"score_file", name}}, "score", "score_file", 1024); },
+                       "not both"),
+               "a server refuses a score and a score file as well");
+        expect(refused([&] { text_option_or_file(Options{{"score_file", name}}, "score", "score_file", 1024); }, "not read by a server"),
+               "a server refuses the score file alone");
+        expect(text_option_or_file(Options{{"score", inline_score}}, "score", "score_file", 1024) == inline_score,
+               "a server takes the inline score");
+        expect(refused([&] { source_latents_input(Options{{"source_latents_file", name}}, &payload); }, "not both"),
+               "a server refuses a latents artifact with a latents file");
+        expect(source_latents_input(Options{}, &payload).size() == 256, "a server takes the latents artifact");
+        engine::runtime::set_request_local_files_allowed(true);
+    }
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 

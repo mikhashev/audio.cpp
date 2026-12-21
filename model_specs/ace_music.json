@@ -49,13 +49,13 @@
       {
         "name": "score",
         "type": "string",
-        "description": "ABC score the song covers, in place of the one the model would write. Needs a K: header and one complete bar; its key, metre and tempo (K:, M:, Q:) steer the plan unless it writes them otherwise. Takes priority over score_file and generate_score.",
+        "description": "ABC score the song covers, in place of the one the model would write. Needs a K: header and one complete bar; its key, metre and tempo (K:, M:, Q:) steer the plan unless it writes them otherwise. Refused together with score_file; takes priority over generate_score.",
         "required": false
       },
       {
         "name": "score_file",
         "type": "string",
-        "description": "Command line only: path to a local file (at most 256 KiB) holding the ABC score; ignored when score is set. A server refuses it: send score.",
+        "description": "Command line only: path to a local file (at most 256 KiB) holding the ABC score. A request with both score and score_file is refused. A server refuses it: send score.",
         "required": false
       },
       {
@@ -67,13 +67,13 @@
       {
         "name": "source_tokens_file",
         "type": "string",
-        "description": "Command line only: path to a local file (at most 1 MiB) holding the music codes of the source; ignored when source_tokens is set. A server refuses it: send source_tokens.",
+        "description": "Command line only: path to a local file (at most 1 MiB) holding the music codes of the source. A request with both source_tokens and source_tokens_file is refused. A server refuses it: send source_tokens.",
         "required": false
       },
       {
         "name": "source_latents_file",
         "type": "string",
-        "description": "Continuation, command line only: path to a local file with the latents of the source song, raw float32, 128 per frame, finite, at most 24576 frames (the latents artifact of an earlier run). A server refuses it: send the latents as a request artifact with id source_latents.",
+        "description": "Continuation, command line only: path to a local file with the latents of the source song, raw float32, 128 per frame, finite, at most 24576 frames (the latents artifact of an earlier run). A request with both it and a source_latents artifact is refused. A server refuses it: send the latents as a request artifact with id source_latents.",
         "required": false
       },
       {
@@ -87,7 +87,7 @@
       {
         "name": "source_end",
         "type": "float",
-        "description": "Continuation: end of the section of the source that opens the song, in seconds, rounded down to an even frame; negative means the end of the source.",
+        "description": "Continuation: end of the section of the source that opens the song, in seconds, rounded down to an even frame; -1 means the end of the source, any other negative value is refused.",
         "default": -1,
         "required": false
       },
