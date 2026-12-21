@@ -283,7 +283,8 @@ std::optional<float> json_optional_float(
 
 std::vector<engine::runtime::VoiceArtifact> json_request_artifacts(
     const engine::io::json::Value * value,
-    const std::filesystem::path & base_dir) {
+    const std::filesystem::path & base_dir,
+    const RequestReadFolders & read_folders) {
     std::vector<engine::runtime::VoiceArtifact> artifacts;
     if (value == nullptr || value->is_null()) {
         return artifacts;
@@ -320,9 +321,13 @@ std::vector<engine::runtime::VoiceArtifact> json_request_artifacts(
                 where + ": give exactly one of payload (base64) and path (a file holding the payload)");
         }
         const uint64_t budget = kMaxRequestArtifactBytes - total_bytes;
-        artifact.payload = payload != nullptr
-            ? decode_artifact_payload(*payload, budget, where)
-            : read_artifact_file(resolve_case_path(base_dir, artifact_string(entry, "path", where)), budget, where);
+        if (payload != nullptr) {
+            artifact.payload = decode_artifact_payload(*payload, budget, where);
+        } else {
+            const auto path = resolve_case_path(base_dir, artifact_string(entry, "path", where));
+            read_folders.check(path, "artifacts[" + std::to_string(index) + "].path");
+            artifact.payload = read_artifact_file(path, budget, where);
+        }
         total_bytes += artifact.payload.size();
         artifact.meta = artifact_meta(entry, where);
         artifacts.push_back(std::move(artifact));
@@ -337,9 +342,12 @@ namespace {
 // WAV sent inline, so a server needn't store a caller's voice on disk.
 engine::runtime::AudioBuffer read_voice_ref(
     const engine::io::json::Value & voice_ref,
-    const std::filesystem::path & base_dir) {
+    const std::filesystem::path & base_dir,
+    const RequestReadFolders & read_folders) {
     if (voice_ref.is_string()) {
-        return read_audio_buffer(resolve_case_path(base_dir, voice_ref.as_string()));
+        const auto path = resolve_case_path(base_dir, voice_ref.as_string());
+        read_folders.check(path, "voice_ref");
+        return read_audio_buffer(path);
     }
     if (!voice_ref.is_object()) {
         throw InvalidRequestError(
@@ -354,7 +362,9 @@ engine::runtime::AudioBuffer read_voice_ref(
         if (path == nullptr || !path->is_string()) {
             throw InvalidRequestError("voice_ref of type \"path\" needs a path string");
         }
-        return read_audio_buffer(resolve_case_path(base_dir, path->as_string()));
+        const auto resolved = resolve_case_path(base_dir, path->as_string());
+        read_folders.check(resolved, "voice_ref.path");
+        return read_audio_buffer(resolved);
     }
     if (type->as_string() != "base64") {
         throw InvalidRequestError("voice_ref type must be \"path\" or \"base64\"");
@@ -391,14 +401,17 @@ engine::runtime::AudioBuffer read_voice_ref(
 
 engine::runtime::TaskRequest build_request_from_json(
     const engine::io::json::Value & value,
-    const std::filesystem::path & base_dir) {
+    const std::filesystem::path & base_dir,
+    const RequestReadFolders & read_folders) {
     engine::runtime::TaskRequest request;
     const std::string language = json_optional_string(value, "language").value_or("");
     if (const auto text = json_optional_string(value, "text")) {
         request.text_input = engine::runtime::Transcript{*text, language};
     }
     if (const auto audio = json_optional_string(value, "audio")) {
-        request.audio_input = read_audio_buffer(resolve_case_path(base_dir, *audio));
+        const auto path = resolve_case_path(base_dir, *audio);
+        read_folders.check(path, "audio");
+        request.audio_input = read_audio_buffer(path);
     }
 
     engine::runtime::VoiceCondition voice;
@@ -413,7 +426,7 @@ engine::runtime::TaskRequest build_request_from_json(
         if (!voice.speaker.has_value()) {
             voice.speaker = engine::runtime::VoiceReference{};
         }
-        voice.speaker->audio = read_voice_ref(*voice_ref, base_dir);
+        voice.speaker->audio = read_voice_ref(*voice_ref, base_dir, read_folders);
         has_voice = true;
     }
 
@@ -449,7 +462,7 @@ engine::runtime::TaskRequest build_request_from_json(
     if (has_voice) {
         request.voice = std::move(voice);
     }
-    request.input_artifacts = json_request_artifacts(value.find("artifacts"), base_dir);
+    request.input_artifacts = json_request_artifacts(value.find("artifacts"), base_dir, read_folders);
 
     request.options = json_options_map(value.find("options"));
     if (!language.empty()) {
@@ -462,16 +475,24 @@ engine::runtime::TaskRequest build_request_from_json(
         set_option(request.options, "route", *route);
     }
     if (const auto source_audio = json_optional_string(value, "source_audio")) {
-        set_option(request.options, "source_audio", path_arg_string(resolve_case_path(base_dir, *source_audio)));
+        const auto path = resolve_case_path(base_dir, *source_audio);
+        read_folders.check(path, "source_audio");
+        set_option(request.options, "source_audio", path_arg_string(path));
     }
     if (const auto target_voice = json_optional_string(value, "target_voice")) {
-        set_option(request.options, "target_voice", path_arg_string(resolve_case_path(base_dir, *target_voice)));
+        const auto path = resolve_case_path(base_dir, *target_voice);
+        read_folders.check(path, "target_voice");
+        set_option(request.options, "target_voice", path_arg_string(path));
     }
     if (const auto prosody_ref = json_optional_string(value, "prosody_ref")) {
-        set_option(request.options, "prosody_ref", path_arg_string(resolve_case_path(base_dir, *prosody_ref)));
+        const auto path = resolve_case_path(base_dir, *prosody_ref);
+        read_folders.check(path, "prosody_ref");
+        set_option(request.options, "prosody_ref", path_arg_string(path));
     }
     if (const auto style_ref = json_optional_string(value, "style_ref")) {
-        set_option(request.options, "style_ref", path_arg_string(resolve_case_path(base_dir, *style_ref)));
+        const auto path = resolve_case_path(base_dir, *style_ref);
+        read_folders.check(path, "style_ref");
+        set_option(request.options, "style_ref", path_arg_string(path));
     }
     if (const auto target_text = json_optional_string(value, "target_text")) {
         set_option(request.options, "target_text", *target_text);

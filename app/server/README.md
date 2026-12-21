@@ -657,6 +657,31 @@ Keep `host` at `127.0.0.1` for local access. `0.0.0.0` binds all interfaces;
 clients connect using the server's actual address, not `0.0.0.0`. Do not expose
 model-management and server-file access to an untrusted network.
 
+### Read folders
+
+A request may name files on the server machine: `artifacts[].path`,
+`voice_ref`, `audio`, `audio_path`, `file`, `source_audio` and path options such
+as `noise_file` or `voice_samples`. By default the server reads any file it can
+open and logs a warning at start. To limit that, name the folders a request may
+read with `--read-folder <directory>` (repeatable) or the server-level
+`"read_folders"` array (relative entries are taken from the config file's
+folder; the flags replace the array):
+
+```json
+{
+  "read_folders": ["/srv/audio/inputs", "/srv/audio/voices"]
+}
+```
+
+Each request path is then canonicalized, with `..`, symbolic links and
+junctions resolved, and must lie inside one of the folders; a path option must
+be absolute. Network shares (`\\server\share`), device paths (`\\.\`,
+`\\?\`) and alternate data streams are refused. A refusal is a `400` naming
+the field and not the path. Paths in the configuration itself (model paths,
+voice presets, `default_request_options`) are not checked, and neither are the
+model-management routes that `--ui-management` enables. With the UI on, the
+server's own upload folder is added to the read folders.
+
 ### Foreground and background operation
 
 The server normally runs in the foreground. Press `Ctrl+C` to request shutdown.

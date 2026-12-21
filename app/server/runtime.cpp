@@ -118,6 +118,7 @@ ServerState::ServerState(
     : config_(std::move(config)),
       cors_policy_(CorsOriginPolicy::parse(config_.cors_origins)),
       request_base_(std::filesystem::absolute(std::move(request_base)).lexically_normal()),
+      read_folders_(config_.read_folders),
       recipes_(minitts::app::make_recipe_registry()) {
 #if !defined(AUDIOCPP_HAS_NATIVE_MODEL_MANAGER)
     (void) ui_resource_anchor;
@@ -134,6 +135,10 @@ ServerState::ServerState(
                 std::chrono::duration_cast<std::chrono::microseconds>(
                     std::chrono::system_clock::now().time_since_epoch()).count()));
         std::filesystem::create_directories(upload_root_);
+        // The server writes UI uploads here and the UI sends their paths back.
+        if (read_folders_.restricted()) {
+            read_folders_.add(upload_root_);
+        }
     }
 #if defined(AUDIOCPP_HAS_NATIVE_MODEL_MANAGER)
     if (config_.ui_management) {
@@ -190,7 +195,9 @@ HttpResponse ServerState::forward_to_core(const HttpRequest & request) {
 }
 
 std::filesystem::path ServerState::resolve_request_path(const std::filesystem::path & path) const {
-    return resolve_path(request_base_, path);
+    auto resolved = resolve_path(request_base_, path);
+    read_folders_.check(resolved, "path");
+    return resolved;
 }
 
 std::filesystem::path ServerState::make_frontend_temp_path(std::string_view filename) {
@@ -828,7 +835,7 @@ engine::runtime::TaskRequest ServerState::build_speech_request(const LoadedModel
             request_base_, config_.voice_dir, model.voice_presets, model.default_voice_preset,
             model.accepts_reference_text, model.accepts_speed,
             model.accepts_speaking_rate,
-            model.config.default_request_options});
+            model.config.default_request_options, &read_folders_});
 }
 
 struct ServerState::TimedTaskResult {
@@ -857,10 +864,39 @@ BusyGuard::Lock ServerState::acquire_model_run(
     return model.busy.acquire(timeout_ms, model_id);
 }
 
+void ServerState::check_request_paths(
+    const LoadedModel & model,
+    const engine::runtime::TaskRequest & request) const {
+    if (!read_folders_.restricted()) {
+        return;
+    }
+    std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
+    const auto configured_in = [](const std::unordered_map<std::string, std::string> & options,
+                                  const std::string & key, const std::string & value) {
+        const auto found = options.find(key);
+        return found != options.end() && found->second == value;
+    };
+    read_folders_.check_request_options(request, [&](const std::string & key, const std::string & value) {
+        if (configured_in(model.config.default_request_options, key, value)) {
+            return true;
+        }
+        if (model.default_voice_preset && configured_in(model.default_voice_preset->options, key, value)) {
+            return true;
+        }
+        for (const auto & [name, preset] : model.voice_presets) {
+            if (configured_in(preset.options, key, value)) {
+                return true;
+            }
+        }
+        return false;
+    });
+}
+
 ServerState::TimedTaskResult ServerState::run_model(
     LoadedModel & model,
     const engine::runtime::TaskRequest & request,
     std::optional<int> busy_timeout_ms) {
+    check_request_paths(model, request);
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
     ensure_model_loaded_locked(model);
     if (model.offline == nullptr) {
@@ -886,6 +922,7 @@ ServerState::TimedTaskResult ServerState::run_streaming_model_impl(
     const minitts::app::AudioChunkStream * audio,
     const std::function<void(const engine::runtime::StreamEvent &)> & event_sink,
     std::optional<int> busy_timeout_ms, bool include_artifacts) {
+    check_request_paths(model, request);
     BusyGuard::Lock lock = acquire_model_run(model, busy_timeout_ms);
     ensure_model_loaded_locked(model);
     if (model.streaming == nullptr) {
@@ -980,6 +1017,7 @@ HttpResponse ServerState::handle_speech_stream(
     LoadedModel & model,
     const engine::runtime::TaskRequest & request,
     const Value & body) {
+    check_request_paths(model, request);
     {
         std::shared_lock<std::shared_mutex> metadata_lock(model.metadata_mutex);
         if (model.config.audio_output.value_or(config_.audio_output).enabled()) {
@@ -1351,7 +1389,7 @@ HttpResponse ServerState::handle_transcription_json(const std::string & body_tex
     auto & model = require_model(body);
     const auto request = apply_default_request_options(
         model.config.default_request_options,
-        build_openai_transcription_request(body, request_base_, model.accepts_language));
+        build_openai_transcription_request(body, request_base_, model.accepts_language, nullptr, read_folders_));
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
     if (bool_field(body, "stream", false)) {
         if (detail) {
@@ -1466,7 +1504,7 @@ HttpResponse ServerState::handle_transcription_multipart(
     const auto request = apply_default_request_options(
         model.config.default_request_options,
         build_openai_transcription_request(
-            body, request_base_, model.accepts_language, &file_part->data));
+            body, request_base_, model.accepts_language, &file_part->data, read_folders_));
     if (stream && detail) {
         auto detail_request = request;
         if (chunking_strategy.has_value()) {
@@ -1583,7 +1621,10 @@ HttpResponse ServerState::handle_batch_transcriptions_multipart(
         requests.push_back(apply_default_request_options(
             model.config.default_request_options,
             build_openai_transcription_request(
-                body, request_base_, model.accepts_language, &file_part->data)));
+                body, request_base_, model.accepts_language, &file_part->data, read_folders_)));
+    }
+    for (const auto & request : requests) {
+        check_request_paths(model, request);
     }
 
     {
@@ -1712,6 +1753,7 @@ HttpResponse ServerState::run_transcription_stream(
     const engine::runtime::TaskRequest & request,
     std::optional<int> busy_timeout_ms,
     bool detail) {
+    check_request_paths(model, request);
     if (model_run_mode(model) != engine::runtime::RunMode::Streaming) {
         throw std::runtime_error("transcription stream=true requires a model configured with mode=streaming");
     }
@@ -2155,7 +2197,7 @@ HttpResponse ServerState::handle_generic_run(const std::string & body_text) {
             return error_response(400, "audio_base64 must contain a valid Base64-encoded WAV", "invalid_request_error");
         }
     }
-    auto parsed_request = minitts::cli::build_request_from_json(effective_json, request_base_);
+    auto parsed_request = minitts::cli::build_request_from_json(effective_json, request_base_, read_folders_);
     if (inline_audio) {
         parsed_request.audio_input = std::move(*inline_audio);
     }
@@ -2201,9 +2243,12 @@ HttpResponse ServerState::handle_generic_batch(const std::string & body_text) {
         requests.push_back(apply_default_request_options(
             model.config.default_request_options,
             drop_unsupported_language_option(
-                minitts::cli::build_request_from_json(request_json, request_base_),
+                minitts::cli::build_request_from_json(request_json, request_base_, read_folders_),
                 request_json,
                 model.accepts_language)));
+    }
+    for (const auto & request : requests) {
+        check_request_paths(model, request);
     }
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
 
@@ -2287,9 +2332,10 @@ HttpResponse ServerState::handle_generic_stream(const std::string & body_text) {
     auto request = apply_default_request_options(
         model.config.default_request_options,
         drop_unsupported_language_option(
-            minitts::cli::build_request_from_json(effective_json, request_base_),
+            minitts::cli::build_request_from_json(effective_json, request_base_, read_folders_),
             effective_json,
             model.accepts_language));
+    check_request_paths(model, request);
     if (sse) {
         const auto busy_timeout_ms = parse_busy_timeout_override(body);
         bool diarization;
@@ -2374,7 +2420,7 @@ ServerState::TimedTaskResult ServerState::run_recipe(
     if (request_json == nullptr || !request_json->is_object()) {
         throw engine::runtime::InvalidRequestError("recipe request requires a 'request' object");
     }
-    auto request = minitts::cli::build_request_from_json(*request_json, request_base_);
+    auto request = minitts::cli::build_request_from_json(*request_json, request_base_, read_folders_);
     const auto busy_timeout_ms = parse_busy_timeout_override(body);
 
     const auto execute = [

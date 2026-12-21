@@ -139,12 +139,19 @@ struct ServerConfig {
     // mapping file (<basename>|<transcript>). A request `voice` name that is not a
     // model preset resolves to <voice_dir>/<name>.wav as the cloning reference.
     std::optional<std::filesystem::path> voice_dir;
+    // Folders a request may read a file from (--read-folder, "read_folders"). Empty:
+    // a request may name any file the server can open, as before the option existed.
+    std::vector<std::filesystem::path> read_folders;
     std::vector<ServerModelConfig> models;
     engine::audio::AudioOutputOptions audio_output;
 };
 
 engine::core::BackendType parse_server_backend(const std::string & value);
 ServerConfig parse_server_config(const std::filesystem::path & path, bool parallel_jobs = false);
+// The values of every --read-folder; throws when one has no directory after it.
+std::vector<std::filesystem::path> read_folder_arguments(int argc, char ** argv);
+// What the server prints at start about read_folders: a warning when there are none.
+std::string read_folders_notice(const ServerConfig & config);
 void resolve_server_devices(ServerConfig & config);
 void resolve_server_devices(
     ServerConfig & config,

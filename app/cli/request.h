@@ -1,5 +1,7 @@
 #pragma once
 
+#include "request_read_folders.h"
+
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/session.h"
@@ -39,10 +41,13 @@ std::optional<float> json_optional_float(
 // engine::runtime::InvalidRequestError, which the server answers with 400.
 std::vector<engine::runtime::VoiceArtifact> json_request_artifacts(
     const engine::io::json::Value * value,
-    const std::filesystem::path & base_dir);
+    const std::filesystem::path & base_dir,
+    const RequestReadFolders & read_folders = RequestReadFolders());
+// Every file path the request names is checked against read_folders before it is read.
 engine::runtime::TaskRequest build_request_from_json(
     const engine::io::json::Value & value,
-    const std::filesystem::path & base_dir);
+    const std::filesystem::path & base_dir,
+    const RequestReadFolders & read_folders = RequestReadFolders());
 engine::runtime::TaskRequest build_request_from_cli(int argc, char ** argv);
 
 }  // namespace minitts::cli

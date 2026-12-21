@@ -4,6 +4,8 @@
 #include "http.h"
 #include "multipart.h"
 
+#include "../cli/request_read_folders.h"
+
 #include "engine/framework/io/json.h"
 #include "engine/framework/runtime/session.h"
 
@@ -70,6 +72,7 @@ struct SpeechRequestContext {
   bool accepts_speed = true;
   bool accepts_speaking_rate = true;
   const std::unordered_map<std::string, std::string> &default_options;
+  const minitts::cli::RequestReadFolders *read_folders = nullptr;
 };
 
 // Reads a /v1/audio/speech body. Everything it reads is what the caller sent,
@@ -187,7 +190,9 @@ select_audio_output(const engine::runtime::TaskResult &result);
 engine::runtime::TaskRequest build_openai_transcription_request(
     const engine::io::json::Value &body, const std::filesystem::path &base_dir,
     bool accepts_language_option,
-    const std::string *uploaded_audio_bytes = nullptr);
+    const std::string *uploaded_audio_bytes = nullptr,
+    const minitts::cli::RequestReadFolders &read_folders =
+        minitts::cli::RequestReadFolders());
 std::optional<std::filesystem::path>
 find_repository_root(const std::filesystem::path &request_base,
                      const std::filesystem::path &resource_anchor);

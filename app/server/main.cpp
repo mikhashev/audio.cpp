@@ -146,7 +146,7 @@ void print_help() {
         << "                [--load-option key=value] [--session-option key=value] [--request-option key=value]\n"
         << "                [--voice-ref <wav>] [--reference-text <text>] [--voice-id <id>]\n"
         << "                [--log] [--log-file <path>] [--load-progress 0|1]\n"
-        << "                [--cors-origins <origins>] [--resample-kernel-cache-mb <mb>]\n"
+        << "                [--cors-origins <origins>] [--read-folder <directory>]... [--resample-kernel-cache-mb <mb>]\n"
         << "  --version                        print build version, commit, compiler, platform, and enabled backends\n"
         << "  --parallel-jobs                  opt into the experimental parallel runtime; per-model slots default to 1\n"
         << "  --ui                             serve the embedded WebUI\n"
@@ -186,6 +186,10 @@ void print_help() {
         << "                                   evicting the least recently used; default 32, 0 disables;\n"
         << "                                   a kernel larger than this is rebuilt on every call\n"
         << "  --voice-dir <directory>          override the shared reference voice library directory\n"
+        << "  --read-folder <directory>        a folder a request may read files from; may be repeated;\n"
+        << "                                   every path a request names must lie inside one (400\n"
+        << "                                   otherwise); replaces config read_folders; default none,\n"
+        << "                                   which lets a request read any file (a warning at start)\n"
         << "  --frontend-listener <name>       opt-in frontend transport listener, e.g. https or websocket\n"
         << "  --frontend-option key=value      listener-specific option; may be repeated\n"
         << "  --cors-origins <origins>         experimental; disabled by default. Use \"*\" or a\n"
@@ -382,6 +386,9 @@ int main(int argc, char ** argv) {
         if (const auto voice_dir = arg_value(argc, argv, "--voice-dir")) {
             config.voice_dir = std::filesystem::path(*voice_dir);
         }
+        if (auto read_folders = minitts::server::read_folder_arguments(argc, argv); !read_folders.empty()) {
+            config.read_folders = std::move(read_folders);
+        }
         if (const auto frontend_listener = arg_value(argc, argv, "--frontend-listener")) {
             config.frontend_listener = *frontend_listener;
         }
@@ -416,6 +423,13 @@ int main(int argc, char ** argv) {
                 static_cast<size_t>(*config.resample_kernel_cache_mb) * 1024ull * 1024ull);
         }
 
+        {
+            const auto notice = minitts::server::read_folders_notice(config);
+            std::cerr << notice << "\n";
+            engine::debug::log_message(
+                config.read_folders.empty() ? engine::debug::LogLevel::Warning : engine::debug::LogLevel::Info,
+                "server", notice);
+        }
         const auto ui_resource_anchor = executable_directory(argc > 0 ? argv[0] : nullptr);
         auto serve = [&](auto & state) {
             if (!config.frontend_listener.empty()) {
