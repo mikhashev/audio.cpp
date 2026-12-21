@@ -4,6 +4,7 @@
 
 #include "engine/framework/runtime/errors.h"
 #include "engine/framework/runtime/local_files.h"
+#include "engine/framework/runtime/options.h"
 
 #include <algorithm>
 #include <charconv>
@@ -93,6 +94,37 @@ std::string read_request_text_file(const std::string & option, const std::string
     return {reinterpret_cast<const char *>(bytes.data()), bytes.size()};
 }
 
+std::string text_option_or_file(const std::unordered_map<std::string, std::string> & options,
+                                const std::string & inline_name, const std::string & file_name, uint64_t max_bytes) {
+    const auto value = runtime::find_option(options, {inline_name});
+    const auto file = runtime::find_option(options, {file_name});
+    const bool has_value = value && !value->empty();
+    const bool has_file = file && !file->empty();
+    if (has_value && has_file)
+        throw runtime::InvalidRequestError("ACE Music takes " + inline_name + " or " + file_name + ", not both");
+    if (has_value) {
+        if (value->size() > max_bytes)
+            throw runtime::InvalidRequestError("ACE Music " + inline_name + " is larger than " + std::to_string(max_bytes) + " bytes");
+        return *value;
+    }
+    if (has_file)
+        return read_request_text_file(file_name, *file, max_bytes);
+    return {};
+}
+
+std::vector<float> source_latents_input(const std::unordered_map<std::string, std::string> & options,
+                                        const std::vector<std::byte> * artifact) {
+    const auto file = runtime::find_option(options, {"source_latents_file"}).value_or("");
+    if (artifact && !file.empty())
+        throw runtime::InvalidRequestError("ACE Music takes a source_latents artifact or source_latents_file, not both");
+    if (artifact)
+        return latents_from_bytes(*artifact, "source_latents artifact");
+    if (file.empty())
+        throw runtime::InvalidRequestError("ACE Music source_tokens needs the latents of the source song: "
+                                           "a source_latents artifact, or source_latents_file on a command line");
+    return latents_from_bytes(read_request_file("source_latents_file", file, kMaxSourceLatentsBytes), "source_latents_file");
+}
+
 std::vector<float> latents_from_bytes(const std::vector<std::byte> & bytes, const std::string & what) {
     constexpr size_t frame_bytes = kLatentChannels * sizeof(float);
     if (bytes.empty() || bytes.size() % frame_bytes)
@@ -114,8 +146,8 @@ void require_finite_latents(const std::vector<float> & latents, const std::strin
 SourceSection source_section(std::optional<float> start, std::optional<float> end, int64_t available) {
     if (start && !(*start >= 0))
         throw runtime::InvalidRequestError("ACE Music source_start must not be negative");
-    // -1 is the end of the source, as in acemusic.cpp.
-    if (end && *end < 0 && *end != -1)
+    // -1 is the end of the source, as in acemusic.cpp. NaN is refused like a negative value.
+    if (end && !(*end >= 0) && *end != -1)
         throw runtime::InvalidRequestError("ACE Music source_end must not be negative (-1 is the end of the source)");
     // Clamp in double, then cast: a value of 1e20 seconds is the end of the source, not an overflow.
     const double limit = static_cast<double>(std::max<int64_t>(available, 0));

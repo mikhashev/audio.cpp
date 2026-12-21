@@ -48,20 +48,6 @@ constexpr int64_t kMaxWindowFrames = 768;
 // decodes this far past its section so that the new part fades into it.
 constexpr int64_t kSourceTail = 256;
 
-// The inline option, or the file the _file option names; a file is read under
-// the limits of read_request_file (never in a server).
-std::string text_option_or_file(const std::unordered_map<std::string, std::string> & options,
-                                const std::string & inline_name, const std::string & file_name, uint64_t max_bytes) {
-    if (const auto value = runtime::find_option(options, {inline_name}); value && !value->empty()) {
-        if (value->size() > max_bytes)
-            throw runtime::InvalidRequestError("ACE Music " + inline_name + " is larger than " + std::to_string(max_bytes) + " bytes");
-        return *value;
-    }
-    if (const auto file = runtime::find_option(options, {file_name}); file && !file->empty())
-        return read_request_text_file(file_name, *file, max_bytes);
-    return {};
-}
-
 // One renderer, with at most one outstanding window per song.
 class RenderWorker {
     std::mutex mutex_;
@@ -442,19 +428,10 @@ private:
         if (!source_codes_text.empty()) {
             // The latents of the source come as an artifact of the request, which a server takes inline,
             // or as the file source_latents_file names, which a command line takes.
-            std::vector<float> latents;
             const auto artifact = std::find_if(request.input_artifacts.begin(), request.input_artifacts.end(),
                                                [](const runtime::VoiceArtifact & item) { return item.id == "source_latents"; });
-            if (artifact != request.input_artifacts.end()) {
-                latents = latents_from_bytes(artifact->payload, "source_latents artifact");
-            } else {
-                const auto latents_file = runtime::find_option(request.options, {"source_latents_file"}).value_or("");
-                if (latents_file.empty())
-                    throw runtime::InvalidRequestError("ACE Music source_tokens needs the latents of the source song: "
-                                                       "a source_latents artifact, or source_latents_file on a command line");
-                latents = latents_from_bytes(read_request_file("source_latents_file", latents_file, kMaxSourceLatentsBytes),
-                                             "source_latents_file");
-            }
+            const auto latents = source_latents_input(
+                request.options, artifact != request.input_artifacts.end() ? &artifact->payload : nullptr);
             const auto codes = parse_music_codes(source_codes_text, "source_tokens");
             const auto frames = static_cast<int64_t>(latents.size() / kLatentChannels);
             const auto available = std::min<int64_t>(static_cast<int64_t>(codes.size()), frames);

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace engine::models::ace_music {
@@ -31,6 +32,18 @@ std::vector<int32_t> parse_music_codes(const std::string & text, const std::stri
 std::vector<std::byte> read_request_file(const std::string & option, const std::string & path, uint64_t max_bytes);
 std::string read_request_text_file(const std::string & option, const std::string & path, uint64_t max_bytes);
 
+// The inline option (at most max_bytes), or the file the _file option names,
+// read under the limits of read_request_file; empty when neither is given. A
+// request that gives both is refused, so the file is never silently skipped.
+std::string text_option_or_file(const std::unordered_map<std::string, std::string> & options,
+                                const std::string & inline_name, const std::string & file_name, uint64_t max_bytes);
+
+// The latents of a continuation's source: the payload of its source_latents
+// artifact (nullptr when the request carries none), or the file
+// source_latents_file names. Neither, or both, is refused.
+std::vector<float> source_latents_input(const std::unordered_map<std::string, std::string> & options,
+                                        const std::vector<std::byte> * artifact);
+
 // 128 float32 per frame, from the bytes of a source's latents file or artifact.
 std::vector<float> latents_from_bytes(const std::vector<std::byte> & bytes, const std::string & what);
 
@@ -39,8 +52,8 @@ void require_finite_latents(const std::vector<float> & latents, const std::strin
 
 // The frames [first, last) of a source of `available` frames that source_start
 // and source_end (seconds; end -1 or absent is the end of the source) name,
-// both even. A negative start, a negative end other than -1 and an empty
-// section are refused; a value past the source is the source's end.
+// both even. A negative or NaN start, a negative or NaN end other than -1
+// and an empty section are refused; a value past the source is the source's end.
 struct SourceSection {
     int64_t first = 0, last = 0;
 };

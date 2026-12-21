@@ -75,11 +75,12 @@ lines from Q4_0 and all eight from Q8_0.
 | `stream_frames_per_event` | integer, 32–768 | `768` | Streaming render window in music frames, including overlap. One frame is 40 ms. |
 | `generate_score` | bool | `false` | Generate an ABC score before music tokens. The score comes back as a `score` artifact. |
 | `score` | ABC text | empty | Cover: an ABC score the song follows, in place of the one the model would write. See "Cover From a Score". |
-| `score_file` | path | empty | File holding the ABC score; ignored when `score` is set. |
-| `source_tokens` | JSON array or comma separated list | empty | Continuation: the music codes of a source song. Needs `source_latents_file`. See "Continuing a Song". |
-| `source_tokens_file` | path | empty | File holding those codes; ignored when `source_tokens` is set. |
-| `source_latents_file` | path | empty | Continuation: the latents of the source song, raw float32, 128 per frame. |
-| `source_start`, `source_end` | float, seconds | `0`, end of the source | Continuation: the section of the source that opens the song, each rounded down to an even frame. A negative `source_end` means the end of the source. |
+| `score_file` | path | empty | Command line only: file holding the ABC score, at most 256 KiB. A request with both `score` and `score_file` is refused. |
+| `source_tokens` | JSON array or comma separated list | empty | Continuation: the music codes of a source song. Needs the latents of the source: a `source_latents` request artifact, or `source_latents_file` on a command line. See "Continuing a Song". |
+| `source_tokens_file` | path | empty | Command line only: file holding those codes, at most 1 MiB. A request with both `source_tokens` and `source_tokens_file` is refused. |
+| `source_latents_file` | path | empty | Continuation, command line only: the latents of the source song, raw float32, 128 per frame, finite, at most 24576 frames. A request with both a `source_latents` artifact and `source_latents_file` is refused. |
+| `source_start` | float, seconds, not negative | `0` | Continuation: start of the section of the source that opens the song, rounded down to an even frame. |
+| `source_end` | float, seconds, not negative, or `-1` | `-1` (end of the source) | Continuation: end of the section, rounded down to an even frame; a value past the source is its end. Any other negative value and NaN are refused. |
 | `export_music_tokens` | bool | `false` | Attach the music codes of the song as a `music_tokens` artifact (JSON array of 0-32767). |
 | `export_latents` | bool | `false` | Attach the latents of the song as a `latents` artifact (raw float32, 128 per frame). |
 
@@ -199,11 +200,16 @@ rendered window locks every frame it shares with the section, and the decode of 
 past the section fades into the new part. `duration_sec` is the length of the whole song, section
 included, and must exceed the section. A continuation runs alone: it is refused in a batch of songs.
 
-A server reads no file a request names: it takes `score` and `source_tokens` inline and the latents as a
-request artifact with the id `source_latents` (raw float32, `payload` base64); `score_file`,
-`source_tokens_file` and `source_latents_file` are for the command line, which bounds them (256 KiB, 1 MiB,
-24576 frames of latents), refuses network and device paths and takes regular files only. `source_start`
-must not be negative, and `source_end` is not negative either (-1 is the end of the source).
+A server refuses the three file options of ACE Music, `score_file`, `source_tokens_file` and
+`source_latents_file`: it takes `score` and `source_tokens` inline and the latents as a request artifact
+with the id `source_latents` (raw float32, `payload` base64). That closes only these options. The server
+still reads a file named by the request fields every model shares: an artifact given by `path` in
+`artifacts[]` (the `source_latents` artifact included), `audio_path` and a `voice_ref` path. On the command
+line the three file options are bounded (256 KiB, 1 MiB, 24576 frames of latents), network and device paths
+are refused and only regular files are read. An option given both inline and as a file (`score` and
+`score_file`, `source_tokens` and `source_tokens_file`, a `source_latents` artifact and
+`source_latents_file`) is refused on both. `source_start` must not be negative; `source_end` must not be
+negative either, except -1 for the end of the source.
 
 The codes and the latents of a source come from an earlier run of this model: request
 `export_music_tokens=true` and `export_latents=true` and keep the two artifacts (`--out-dir`
