@@ -121,7 +121,7 @@ std::string semantic_prefix_audio_from_options(
         return {};
     }
     if (!engine::io::is_existing_file(std::filesystem::u8path(*audio))) {
-        throw std::runtime_error("Yue2 semantic_prefix_audio does not exist: " + *audio);
+        throw std::runtime_error("Yue2 semantic_prefix_audio does not name an existing file");
     }
     return *audio;
 }

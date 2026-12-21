@@ -382,9 +382,15 @@ std::filesystem::path yue2_audio_tokenizer_mert_beside(
 }
 
 std::vector<float> load_yue2_audio_tokenizer_input(const std::filesystem::path & wav) {
-    const auto data = engine::audio::read_wav_f32(wav);
+    // The reader's own errors may name the file; a server caller learns only the option.
+    engine::audio::WavData data;
+    try {
+        data = engine::audio::read_wav_f32(wav);
+    } catch (const std::exception &) {
+        throw std::runtime_error("Yue2 semantic_prefix_audio is not a readable WAV file");
+    }
     if (data.channels < 1 || data.sample_rate <= 0 || data.samples.empty()) {
-        throw std::runtime_error("Yue2 semantic_prefix_audio holds no audio: " + wav.string());
+        throw std::runtime_error("Yue2 semantic_prefix_audio holds no audio");
     }
     auto mono = engine::audio::mixdown_interleaved_to_mono_average(data.samples, data.channels);
     if (data.sample_rate != Yue2AudioTokenizer::kSampleRate) {
