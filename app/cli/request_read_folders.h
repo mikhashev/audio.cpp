@@ -69,12 +69,16 @@ public:
     // The value must be absolute: the model that opens it may resolve a relative
     // one against another directory than this check would.
     void check_option(const std::string & key, const std::string & value) const {
-        if (!restricted() || !is_path_option(key)) {
+        if (!restricted()) {
             return;
         }
         const std::string field = "options." + key;
         const auto trimmed = trim(value);
         if (trimmed.empty()) {
+            return;
+        }
+        if (!is_path_option(key)) {
+            check_embedded_paths(trimmed, field);
             return;
         }
         // Ming's speaker_embedding_file may hold a JSON array of paths.
@@ -107,6 +111,41 @@ public:
     }
 
 private:
+    // A JSON option may name files inside it (multi_reference_cond's "audio",
+    // Drama 3's "audio_path", Plapre pronunciations' "audio_file").
+    void check_embedded_paths(const std::string & trimmed, std::string_view field) const {
+        if (trimmed.front() != '[' && trimmed.front() != '{') {
+            return;
+        }
+        std::optional<engine::io::json::Value> parsed;
+        try {
+            parsed = engine::io::json::parse(trimmed);
+        } catch (const std::exception &) {
+            return;
+        }
+        check_embedded_paths(*parsed, field);
+    }
+
+    void check_embedded_paths(const engine::io::json::Value & value, std::string_view field) const {
+        if (value.is_array()) {
+            for (const auto & item : value.as_array()) {
+                check_embedded_paths(item, field);
+            }
+        } else if (value.is_object()) {
+            for (const auto & [member, item] : value.as_object()) {
+                if (item.is_string() && is_embedded_path_key(member)) {
+                    check_absolute(item.as_string(), field, true);
+                } else {
+                    check_embedded_paths(item, field);
+                }
+            }
+        }
+    }
+
+    static bool is_embedded_path_key(std::string_view key) {
+        return key == "audio" || key == "path" || key == "file" || is_path_option(key);
+    }
+
     void check_absolute(const std::string & value, std::string_view field, bool refuse_streams) const {
         const std::filesystem::path path(value);
         if (!path.is_absolute()) {
@@ -192,7 +231,7 @@ public:
         static constexpr std::string_view kNames[] = {
             "source_audio", "target_voice", "prosody_ref", "style_ref", "voice_ref", "reference_audio",
             "continuation_audio", "voice_samples", "speaker_probabilities", "lora", "g2p_dict",
-            "ref_image", "video",
+            "ref_image", "video", "semantic_prefix_audio",
         };
         return std::find(std::begin(kNames), std::end(kNames), key) != std::end(kNames);
     }
@@ -255,8 +294,10 @@ private:
             stem == L"CONOUT$") {
             return true;
         }
+        // Superscript one, two and three count as digits here.
+        const wchar_t digit = stem.size() == 4 ? stem[3] : L'\0';
         return stem.size() == 4 && (stem.compare(0, 3, L"COM") == 0 || stem.compare(0, 3, L"LPT") == 0) &&
-            std::iswdigit(stem[3]);
+            ((digit >= L'0' && digit <= L'9') || digit == L'\u00B9' || digit == L'\u00B2' || digit == L'\u00B3');
     }
 #endif
 

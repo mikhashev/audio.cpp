@@ -1337,6 +1337,8 @@ HttpResponse ParallelServerState::handle_speech_live(const HttpRequest & request
         return error_response(400, ex.what(), "invalid_request_error");
     }
 
+    // Before the response starts, so a refusal is a 400 and not a stream error.
+    check_request_paths(*model_ptr, task_request);
     std::istream * pcm_input = request.body_stream;
     if (stream_format == "audio") {
         return chunked_audio_response([this, model_ptr, task_request, pcm_input, sample_rate, channels, sample_format, busy_timeout_ms, request_lease](
@@ -2195,6 +2197,8 @@ HttpResponse ParallelServerState::handle_transcription_live(const HttpRequest & 
         return error_response(400, ex.what(), "invalid_request_error");
     }
 
+    // Before the response starts, so a refusal is a 400 and not a stream error.
+    check_request_paths(*model_ptr, task_request);
     std::istream * pcm_input = request.body_stream;
     return sse_response(
         [this, model_ptr, task_request, pcm_input, sample_rate, channels, sample_format, busy_timeout_ms, diarization, request_lease, detail](

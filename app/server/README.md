@@ -700,12 +700,14 @@ With no key set none of these checks run and behavior is unchanged.
 ### Read folders
 
 A request may name files on the server machine: `artifacts[].path`,
-`voice_ref`, `audio`, `audio_path`, `file`, `source_audio` and path options such
-as `noise_file` or `voice_samples`. By default the server reads any file it can
+`voice_ref`, `audio`, `audio_path`, `file`, `source_audio`, path options such
+as `noise_file`, `voice_samples` or `semantic_prefix_audio`, and files named
+inside JSON options such as `multi_reference_cond`. By default the server reads any file it can
 open and logs a warning at start. To limit that, name the folders a request may
 read with `--read-folder <directory>` (repeatable) or the server-level
 `"read_folders"` array (relative entries are taken from the config file's
-folder; the flags replace the array):
+folder; the flags replace the array; an empty array is refused at start, so
+leave the key out to keep reads open):
 
 ```json
 {
