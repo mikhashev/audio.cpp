@@ -213,12 +213,27 @@ public:
                 check_option(key, value);
             }
         }
+        // An artifact payload may be JSON naming files too (Drama 3 takes).
+        for (size_t index = 0; index < request.input_artifacts.size(); ++index) {
+            const auto & payload = request.input_artifacts[index].payload;
+            const std::string text(reinterpret_cast<const char *>(payload.data()), payload.size());
+            const auto trimmed = trim(text);
+            if (!trimmed.empty()) {
+                check_embedded_paths(trimmed, "artifacts[" + std::to_string(index) + "].payload");
+            }
+        }
     }
 
     // A family prefix ("vibevoice.voice_samples") is ignored.
     static bool is_path_option(std::string_view key) {
         if (const auto dot = key.rfind('.'); dot != std::string_view::npos) {
             key = key.substr(dot + 1);
+        }
+        // Names the suffix rule catches whose spec type is a number. The server
+        // cannot see spec types here: a model contract carries option keys only.
+        static constexpr std::string_view kNotPaths[] = {"max_active_paths"};
+        if (std::find(std::begin(kNotPaths), std::end(kNotPaths), key) != std::end(kNotPaths)) {
+            return false;
         }
         static constexpr std::string_view kSuffixes[] = {
             "_file", "_files", "_path", "_paths", "_dir", "_dirs", "_root", "_gguf", "_lora", "_library",

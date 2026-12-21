@@ -399,6 +399,12 @@ engine::runtime::AudioBuffer read_voice_ref(
 
 }  // namespace
 
+void check_voice_name(const std::string & name, std::string_view field) {
+    if (name.find_first_of("/\\:") != std::string::npos || name.find("..") != std::string::npos) {
+        throw InvalidRequestError(std::string(field) + " must be a voice name, not a path");
+    }
+}
+
 engine::runtime::TaskRequest build_request_from_json(
     const engine::io::json::Value & value,
     const std::filesystem::path & base_dir,
@@ -417,6 +423,7 @@ engine::runtime::TaskRequest build_request_from_json(
     engine::runtime::VoiceCondition voice;
     bool has_voice = false;
     if (const auto voice_id = json_optional_string(value, "voice_id")) {
+        check_voice_name(*voice_id, "voice_id");
         engine::runtime::VoiceReference reference;
         reference.cached_voice_id = *voice_id;
         voice.speaker = std::move(reference);

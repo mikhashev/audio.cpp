@@ -721,8 +721,13 @@ be absolute. Network shares (`\\server\share`), device paths (`\\.\`,
 `\\?\`) and alternate data streams are refused. A refusal is a `400` naming
 the field and not the path. Paths in the configuration itself (model paths,
 voice presets, `default_request_options`) are not checked, and neither are the
-model-management routes that `--ui-management` enables. With the UI on, the
+model-management routes that `--ui-management` enables: read folders limit
+what requests to models read, not what those routes open. With the UI on, the
 server's own upload folder is added to the read folders.
+
+Whether or not read folders are set, a `voice` or `voice_id` that is not a
+configured preset may not contain `/`, `\`, `:` or `..`: models join it into a
+file name under their model folder.
 
 ### Foreground and background operation
 

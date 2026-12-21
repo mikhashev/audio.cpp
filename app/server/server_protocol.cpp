@@ -129,6 +129,8 @@ read_speech_request(const Value &body, const SpeechRequestContext &context) {
     if (it != context.voice_presets.end()) {
       voice_field_is_preset = true;
       preset = &it->second;
+    } else {
+      minitts::cli::check_voice_name(voice_value->as_string(), "voice");
     }
   } else if (body.find("voice_ref") == nullptr &&
              context.default_voice_preset.has_value()) {
@@ -446,6 +448,12 @@ resolve_voice_library_wav(const std::filesystem::path &voice_dir,
       voice_name == "..") {
     return std::nullopt;
   }
+#if defined(_WIN32)
+  // name.wav:stream would open an alternate data stream inside voice_dir.
+  if (voice_name.find(':') != std::string::npos) {
+    return std::nullopt;
+  }
+#endif
   const auto wav = voice_dir / (voice_name + ".wav");
   std::error_code ec;
   if (!std::filesystem::is_regular_file(wav, ec)) {
