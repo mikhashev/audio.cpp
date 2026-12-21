@@ -13,9 +13,11 @@
 #include <cctype>
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -106,6 +108,18 @@ public:
         if (pieces.size() > 1) {
             for (const auto & piece : pieces) {
                 check_absolute(piece, field, true);
+            }
+        }
+        // Drama 3's previous_takes_file holds JSON takes that may name audio_path/audio inside.
+        if (option_base_name(key) == "previous_takes_file" && pieces.size() <= 1) {
+            std::ifstream in(std::filesystem::path(trimmed), std::ios::binary);
+            if (in) {
+                std::ostringstream buffer;
+                buffer << in.rdbuf();
+                const auto file_trimmed = trim(buffer.str());
+                if (!file_trimmed.empty()) {
+                    check_embedded_paths(file_trimmed, field);
+                }
             }
         }
     }
@@ -214,21 +228,32 @@ public:
             }
         }
         // An artifact payload may be JSON naming files too (Drama 3 takes).
+        // Check the first non-whitespace byte before copying a potentially large binary payload.
         for (size_t index = 0; index < request.input_artifacts.size(); ++index) {
             const auto & payload = request.input_artifacts[index].payload;
-            const std::string text(reinterpret_cast<const char *>(payload.data()), payload.size());
-            const auto trimmed = trim(text);
-            if (!trimmed.empty()) {
-                check_embedded_paths(trimmed, "artifacts[" + std::to_string(index) + "].payload");
+            const auto * bytes = reinterpret_cast<const unsigned char *>(payload.data());
+            size_t pos = 0;
+            while (pos < payload.size() && std::isspace(bytes[pos])) {
+                ++pos;
             }
+            if (pos >= payload.size() || (bytes[pos] != '{' && bytes[pos] != '[')) {
+                continue;
+            }
+            const std::string text(reinterpret_cast<const char *>(bytes + pos), payload.size() - pos);
+            check_embedded_paths(trim(text), "artifacts[" + std::to_string(index) + "].payload");
         }
+    }
+
+    static std::string_view option_base_name(std::string_view key) {
+        if (const auto dot = key.rfind('.'); dot != std::string_view::npos) {
+            return key.substr(dot + 1);
+        }
+        return key;
     }
 
     // A family prefix ("vibevoice.voice_samples") is ignored.
     static bool is_path_option(std::string_view key) {
-        if (const auto dot = key.rfind('.'); dot != std::string_view::npos) {
-            key = key.substr(dot + 1);
-        }
+        key = option_base_name(key);
         // Names the suffix rule catches whose spec type is a number. The server
         // cannot see spec types here: a model contract carries option keys only.
         static constexpr std::string_view kNotPaths[] = {"max_active_paths"};
