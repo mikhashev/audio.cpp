@@ -9,6 +9,8 @@ Examples use http://127.0.0.1:8080. Model IDs identify registered server entries
 
 By default the core server has no HTTP authentication. Start it with --api-key or the api_key config field and every route except GET /health needs Authorization: Bearer <key> (401 otherwise); it then also refuses requests that carry an Origin header (403, unless listed in cors_origins) and POST bodies whose Content-Type is not application/json (415; multipart/form-data is also accepted on the upload routes). An OPTIONS request is answered 204 only for a listed CORS origin or with the UI on, and 405 otherwise. `--api-key` without a key after it is an error, never a server without a key. Configuration, model loading and most file paths refer to the server machine.
 
+A request reads every server-local file it names: artifacts[].path, voice_ref, audio, audio_path, file, source_audio and the path options (names such as *_file, *_path, *_dir or voice_samples). Start the server with --read-folder <directory> (repeatable) or the read_folders config array to limit that: each such path is canonicalized (.., symbolic links and junctions resolved) and must lie inside one of the folders, a path option must be absolute, and network shares, device paths and alternate data streams are refused. A refusal is 400 invalid_request_error naming the field, never the path. Paths from the server configuration itself (models, voice presets, default_request_options) are not checked. Without read folders a request may read any file the server can open, and the server logs a warning at start.
+
 Requests may wait for a model lock. busy_timeout_ms can shorten the configured ceiling; zero requests no client-side bound but does not remove the server ceiling. Capacity/invalid-request errors return 400, busy/memory errors 503, missing routes 404, disabled management 403, and uncategorized exceptions 500. Some malformed fields and unknown model IDs currently reach that 500 path; clients must not assume every caller error is 400. HTTP errors use an error object with message and type. After SSE headers have been sent, failures use a data frame with type=error instead of changing HTTP status. Success normally ends with data: [DONE]; generic task SSE has no done marker on error.
 
 The server-wide max_request_body_bytes defaults to 2 GiB for buffered requests. Live PCM has separate live_ingest limits. SSE uses text/event-stream and X-Accel-Buffering: no; buffering proxies must be disabled. OPTIONS preflight is available when UI or configured CORS handling enables it, with allowed methods GET and POST. Normal browser CORS restrictions still apply.
@@ -1773,7 +1775,7 @@ Type: any or any.
 | `id` | string | Yes | Non-empty identifier; repeated IDs retain array order. |
 | `kind` | string | Yes | Artifact semantics. Values: `["speaker_embedding", "style_embedding", "prompt_embedding", "acoustic_tokens", "midi", "transcript_alignment", "diarization_state", "vad_state", "custom"]`. |
 | `payload` | string | No | Base64 bytes or a Base64 data URI. |
-| `path` | string | No | Regular server-local file, used instead of payload. |
+| `path` | string | No | Regular server-local file, used instead of payload. With --read-folder it must lie inside a read folder. |
 | `meta` | object | No | Optional object of strings, numbers or booleans. Numbers/booleans become strings; null, arrays and objects are rejected. |
 
 <a id="schema-artifact"></a>

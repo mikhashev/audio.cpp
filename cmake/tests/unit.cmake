@@ -383,6 +383,19 @@ foreach(target IN ITEMS server_parallel_lifecycle_test server_multipart_detail_o
     target_link_libraries(${target} PRIVATE server_test_parallel)
 endforeach()
 
+# Request read folders, on both runtimes.
+add_engine_test(server_read_folders_test tests/unittests/test_server_read_folders.cpp)
+target_include_directories(server_read_folders_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/app/server
+    "${AUDIOCPP_SERVER_TEST_GENERATED_DIR}"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(server_read_folders_test PRIVATE server_test_common server_test_frontend
+    server_test_serial server_test_parallel engine_runtime ggml Threads::Threads)
+if (WIN32)
+    target_link_libraries(server_read_folders_test PRIVATE ws2_32)
+endif()
+set_tests_properties(server_read_folders_test PROPERTIES TIMEOUT 60)
+
 # The OpenMP probe needs its own frontend registration and OpenMP-enabled runtime.
 set(AUDIOCPP_SERVER_OMP_TEST_GENERATED_DIR
     "${CMAKE_CURRENT_BINARY_DIR}/generated/server_omp_threads_test")

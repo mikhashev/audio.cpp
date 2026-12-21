@@ -170,6 +170,8 @@ private:
     engine::runtime::TaskRequest build_speech_request(
         const LoadedModel & model,
         const engine::io::json::Value & body) const;
+    // Path-like options outside the read folders, except values the config supplied.
+    void check_request_paths(const LoadedModel & model, const engine::runtime::TaskRequest & request) const;
     struct TimedTaskResult;
     // `busy_timeout_ms` on each of these is the per-request override parsed from the
     // request body; nullopt means "use the model's configured ceiling".
@@ -257,6 +259,7 @@ private:
     ServerConfig config_;
     CorsOriginPolicy cors_policy_;
     std::filesystem::path request_base_;
+    minitts::cli::RequestReadFolders read_folders_;
     std::vector<std::unique_ptr<LoadedModel>> models_;
     std::unordered_map<std::string, size_t> model_index_;
     // The server config's model definitions by id, kept for WebUI loads of those ids.

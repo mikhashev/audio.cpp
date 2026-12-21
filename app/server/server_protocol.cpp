@@ -199,14 +199,21 @@ read_speech_request(const Value &body, const SpeechRequestContext &context) {
       voice.speaker = engine::runtime::VoiceReference{};
     }
     if (value->is_string()) {
-      voice.speaker->audio = minitts::cli::read_audio_buffer(
-          resolve_path(context.request_base, value->as_string()));
+      const auto path = resolve_path(context.request_base, value->as_string());
+      if (context.read_folders != nullptr) {
+        context.read_folders->check(path, "voice_ref");
+      }
+      voice.speaker->audio = minitts::cli::read_audio_buffer(path);
     } else if (value->is_object()) {
       const auto &type = engine::io::json::require_string(*value, "type");
       if (type == "path") {
-        voice.speaker->audio = minitts::cli::read_audio_buffer(resolve_path(
+        const auto path = resolve_path(
             context.request_base,
-            engine::io::json::require_string(*value, "path")));
+            engine::io::json::require_string(*value, "path"));
+        if (context.read_folders != nullptr) {
+          context.read_folders->check(path, "voice_ref.path");
+        }
+        voice.speaker->audio = minitts::cli::read_audio_buffer(path);
       } else if (type == "base64") {
         constexpr size_t kMaxVoiceRefBytes = size_t{5} * 1024 * 1024;
         constexpr size_t kMaxVoiceRefB64Length =
@@ -1606,12 +1613,16 @@ select_audio_output(const engine::runtime::TaskResult &result) {
 
 engine::runtime::TaskRequest build_openai_transcription_request(
     const Value &body, const std::filesystem::path &base_dir,
-    bool accepts_language_option, const std::string *uploaded_audio_bytes) {
+    bool accepts_language_option, const std::string *uploaded_audio_bytes,
+    const minitts::cli::RequestReadFolders &read_folders) {
+  const char *audio_field = "audio";
   const auto *audio = body.find("audio");
   if (audio == nullptr) {
+    audio_field = "audio_path";
     audio = body.find("audio_path");
   }
   if (audio == nullptr) {
+    audio_field = "file";
     audio = body.find("file");
   }
   if (uploaded_audio_bytes == nullptr &&
@@ -1622,8 +1633,9 @@ engine::runtime::TaskRequest build_openai_transcription_request(
 
   engine::runtime::TaskRequest request;
   if (uploaded_audio_bytes == nullptr) {
-    request.audio_input = minitts::cli::read_audio_buffer(
-        resolve_path(base_dir, audio->as_string()));
+    const auto path = resolve_path(base_dir, audio->as_string());
+    read_folders.check(path, audio_field);
+    request.audio_input = minitts::cli::read_audio_buffer(path);
   } else {
     request.audio_input = minitts::cli::read_audio_buffer(
         std::string_view(*uploaded_audio_bytes));

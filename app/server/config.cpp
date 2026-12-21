@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace minitts::server {
@@ -253,6 +254,34 @@ void validate_api_key(const std::string & api_key) {
     }
 }
 
+std::vector<std::filesystem::path> read_folder_arguments(int argc, char ** argv) {
+    std::vector<std::filesystem::path> folders;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) != "--read-folder") {
+            continue;
+        }
+        if (i + 1 >= argc || argv[i + 1][0] == '\0' || std::string_view(argv[i + 1]).rfind("--", 0) == 0) {
+            throw std::runtime_error("--read-folder requires a directory");
+        }
+        folders.emplace_back(argv[++i]);
+    }
+    return folders;
+}
+
+std::string read_folders_notice(const ServerConfig & config) {
+    if (config.read_folders.empty()) {
+        return "WARNING: no --read-folder or read_folders: a request may read any file this server can open "
+               "(artifacts[].path, voice_ref, audio paths and path options such as source_audio or *_file). "
+               "Pass --read-folder <directory> to limit request reads to that folder.";
+    }
+    std::string notice = "request file reads are limited to " + std::to_string(config.read_folders.size()) +
+        (config.read_folders.size() == 1 ? " read folder:" : " read folders:");
+    for (const auto & folder : config.read_folders) {
+        notice += " " + folder.string();
+    }
+    return notice;
+}
+
 ServerConfig parse_server_config(const std::filesystem::path & path, bool parallel_jobs) {
     const auto root = engine::io::json::parse_file(path);
     const auto base = path.parent_path();
@@ -293,6 +322,18 @@ ServerConfig parse_server_config(const std::filesystem::path & path, bool parall
         config.api_key = value->as_string();
     }
     validate_api_key(config.api_key);
+    if (const auto * value = root.find("read_folders")) {
+        // A list that is silently ignored would leave every file readable.
+        if (!value->is_array()) {
+            throw std::runtime_error("server read_folders must be an array of directory paths");
+        }
+        for (const auto & item : value->as_array()) {
+            if (!item.is_string() || item.as_string().empty()) {
+                throw std::runtime_error("server read_folders entries must be non-empty strings");
+            }
+            config.read_folders.push_back(resolve_path(base, item.as_string()));
+        }
+    }
     config.ui_enabled = engine::io::json::optional_bool(root, "ui", config.ui_enabled);
     config.ui_requested = engine::io::json::optional_bool(root, "ui", false);
     config.ui_management = engine::io::json::optional_bool(root, "ui_management", config.ui_management);
