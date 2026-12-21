@@ -7,6 +7,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -179,6 +180,17 @@ void test_folders(const Tree & tree) {
     } else {
         std::cout << "symlink escape skipped: cannot create a symlink here (" << link_error.message() << ")\n";
     }
+#if defined(_WIN32)
+    // A junction needs no privilege, so any local user can plant one.
+    const auto junction = tree.dpc / "junction";
+    const std::string mklink = "mklink /J \"" + junction.string() + "\" \"" + tree.outside_dir.string() + "\" >NUL";
+    if (std::system(mklink.c_str()) == 0 && fs::exists(junction / "x.bin")) {
+        require_refused(one, junction / "x.bin", "junction out of the folder");
+        std::cout << "junction escape refused\n";
+    } else {
+        std::cout << "junction escape skipped: mklink /J failed\n";
+    }
+#endif
 
     bool threw = false;
     try {
@@ -242,7 +254,7 @@ void test_options(const Tree & tree) {
 
 void test_config(const Tree & tree) {
     const auto config_path = tree.root / "server.json";
-    write_file(config_path, "{\"ui_management\": true, \"read_folders\": [\"dpc\", " +
+    write_file(config_path, "{\"ui_management\": true, \"models\": [], \"read_folders\": [\"dpc\", " +
                                 json_string(slashed(tree.other)) + "]}");
     const auto config = srv::parse_server_config(config_path);
     require(config.read_folders.size() == 2, "config read_folders: two entries");
@@ -252,7 +264,7 @@ void test_config(const Tree & tree) {
             "notice names the folders");
 
     for (const std::string & bad : {std::string("\"dpc\""), std::string("[1]"), std::string("[\"\"]")}) {
-        write_file(config_path, "{\"ui_management\": true, \"read_folders\": " + bad + "}");
+        write_file(config_path, "{\"ui_management\": true, \"models\": [], \"read_folders\": " + bad + "}");
         bool threw = false;
         try {
             (void) srv::parse_server_config(config_path);
@@ -261,7 +273,7 @@ void test_config(const Tree & tree) {
         }
         require(threw, "config read_folders " + bad + " is refused");
     }
-    write_file(config_path, "{\"ui_management\": true}");
+    write_file(config_path, "{\"ui_management\": true, \"models\": []}");
     const auto open = srv::parse_server_config(config_path);
     require(open.read_folders.empty(), "no read_folders key");
     require(srv::read_folders_notice(open).rfind("WARNING", 0) == 0, "no read folders warns");
