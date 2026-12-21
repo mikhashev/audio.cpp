@@ -4,6 +4,8 @@
 #include "runtime.h"
 
 #include "../cli/request_read_folders.h"
+#include "../common/base64.h"
+#include "server_protocol.h"
 
 #include <cctype>
 #include <chrono>
@@ -196,6 +198,15 @@ void test_folders(const Tree & tree) {
     }
 #endif
 
+#if defined(_WIN32)
+    // A voice-library name with a colon would open an alternate data stream.
+    write_file(tree.dpc / "x.wav", "RIFF");
+    { std::ofstream(tree.dpc / "x.wav:ads.wav") << "stream"; }
+    require(srv::resolve_voice_library_wav(tree.dpc, "x").has_value(), "voice library resolves a plain name");
+    require(!srv::resolve_voice_library_wav(tree.dpc, "x.wav:ads").has_value(),
+            "voice library name with a colon is refused");
+#endif
+
     bool threw = false;
     try {
         RequestReadFolders missing({tree.root / "missing"});
@@ -213,7 +224,8 @@ void test_options(const Tree & tree) {
                              "yue2.semantic_prefix_audio"}) {
         require(RequestReadFolders::is_path_option(key), std::string("path option ") + key);
     }
-    for (const char * key : {"text", "voice", "language", "seed", "reference_text", "lyrics", "abc"}) {
+    for (const char * key : {"text", "voice", "language", "seed", "reference_text", "lyrics", "abc",
+                             "max_active_paths", "sherpa_kws.max_active_paths"}) {
         require(!RequestReadFolders::is_path_option(key), std::string("not a path option ") + key);
     }
 
@@ -232,6 +244,8 @@ void test_options(const Tree & tree) {
     require_option_refused(one, "voice_samples", slashed(tree.inside) + "," + slashed(tree.outside), "comma list");
     require_option_refused(one, "voice_samples", slashed(tree.inside) + ",in.bin", "comma list, relative piece");
     one.check_option("speaker_embedding_file", "[" + json_string(slashed(tree.inside)) + "]");
+    // sherpa_kws max_active_paths is an int that the _paths suffix would take for a path.
+    one.check_option("max_active_paths", "4");
 
     // semantic_prefix_audio escaped the name rule before (YuE2 opens it as a WAV).
     one.check_option("semantic_prefix_audio", slashed(tree.inside));
@@ -412,6 +426,34 @@ std::string post_live(State & state, const std::string & options_json) {
     }
 }
 
+// A Drama 3 take sent as an acoustic_tokens artifact, naming its audio by path.
+std::string take_artifact_body(const fs::path & audio) {
+    const std::string take = "{\"text\":\"hi\",\"audio_path\":" + json_string(slashed(audio)) + "}";
+    const auto payload = minitts::app::base64_encode(reinterpret_cast<const uint8_t *>(take.data()), take.size());
+    return "{\"model\":\"task\",\"text\":\"hi\",\"artifacts\":[{\"id\":\"t\",\"kind\":\"acoustic_tokens\","
+           "\"payload\":" + json_string(payload) + "}]}";
+}
+
+// A voice name a model may join into model_root/embeddings/<name> must not be a path.
+template <typename State>
+void verify_voice_names(State & state, const std::string & label) {
+    for (const std::string & name : {std::string("../../x"), std::string("C:/x"), std::string("a\\b"),
+                                     std::string("x:y"), std::string("..")}) {
+        const auto speech = post(state, "/v1/audio/speech",
+                                 "{\"model\":\"task\",\"input\":\"hi\",\"voice\":" + json_string(name) + "}");
+        require(speech.rfind("HTTP 400: ", 0) == 0 && speech.find("voice must be a voice name") != std::string::npos,
+                label + " speech voice " + name + ": " + speech);
+        const auto task = post(state, "/v1/tasks/run",
+                               "{\"model\":\"task\",\"text\":\"hi\",\"voice_id\":" + json_string(name) + "}");
+        require(task.rfind("HTTP 400: ", 0) == 0 && task.find("voice_id must be a voice name") != std::string::npos,
+                label + " task voice_id " + name + ": " + task);
+    }
+    require_reaches_model(post(state, "/v1/audio/speech", "{\"model\":\"task\",\"input\":\"hi\",\"voice\":\"alba\"}"),
+                          label + " plain voice name");
+    require_reaches_model(post(state, "/v1/tasks/run", "{\"model\":\"task\",\"text\":\"hi\",\"voice_id\":\"alba-2\"}"),
+                          label + " plain voice_id");
+}
+
 std::string artifact_body(const std::string & path) {
     return "{\"model\":\"task\",\"text\":\"hi\",\"artifacts\":[{\"id\":\"x\",\"kind\":\"custom\",\"path\":" +
            json_string(path) + "}]}";
@@ -422,6 +464,7 @@ void verify_server(const Tree & tree, const std::string & label) {
     {
         // No read folders: upstream behaviour, any file is read.
         State state(make_config({}), fs::current_path());
+        verify_voice_names(state, label + " no folders");
         require_reaches_model(post(state, "/v1/tasks/run", artifact_body(slashed(tree.outside))),
                               label + " no folders: artifact outside");
         require_reaches_model(
@@ -489,6 +532,15 @@ void verify_server(const Tree & tree, const std::string & label) {
              "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"multi_reference_cond\":" +
                  json_string("[{\"audio\":" + json_string(slashed(tree.outside)) + ",\"text\":\"hi\"}]") + "}}"),
         "options.multi_reference_cond", label + " multi_reference_cond naming a file outside");
+    require_http_refused(post(state, "/v1/tasks/run", take_artifact_body(tree.outside)), "artifacts[0].payload",
+                         label + " take artifact naming a file outside");
+    require_reaches_model(post(state, "/v1/tasks/run", take_artifact_body(tree.inside)),
+                          label + " take artifact naming a file inside");
+    require_reaches_model(
+        post(state, "/v1/tasks/run",
+             "{\"model\":\"task\",\"text\":\"hi\",\"options\":{\"max_active_paths\":\"4\"}}"),
+        label + " max_active_paths is a number");
+    verify_voice_names(state, label);
     require_http_refused(post_live(state, "{\"noise_file\":" + json_string(slashed(tree.outside)) + "}"),
                          "options.noise_file", label + " live option outside");
     {

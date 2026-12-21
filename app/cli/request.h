@@ -49,5 +49,8 @@ engine::runtime::TaskRequest build_request_from_json(
     const std::filesystem::path & base_dir,
     const RequestReadFolders & read_folders = RequestReadFolders());
 engine::runtime::TaskRequest build_request_from_cli(int argc, char ** argv);
+// Throws InvalidRequestError when a voice name a model may join into a file path
+// (model_root / "embeddings" / name) carries a separator, a colon or "..".
+void check_voice_name(const std::string & name, std::string_view field);
 
 }  // namespace minitts::cli
