@@ -1,7 +1,7 @@
-# Finishes release v0.9.8-dpc.1 of this fork. GitHub gave no arm64 macOS runner in three release runs, so the arm64
-# bundle is cross-built on an Intel runner, and every other archive comes from release run 50933866785, which built them
-# from the same commit. Fork only, started by a push to its own branch.
-name: Release (macOS arm64 cross-build)
+# Finishes release v0.9.8-dpc.1 of this fork from builds that already exist, all of one commit: run 50933866785 (every
+# platform but macOS arm64) and run 50966091770 (macOS arm64, cross-built on an Intel runner by this file's previous
+# version, because GitHub gave no arm64 macOS runner). Fork only, started by a push to its own branch.
+name: Release (fill the draft)
 
 on:
   push:
@@ -14,77 +14,11 @@ env:
   SOURCE_SHA: d83cc3832a50d4a662885367e6e31221f91f4ac4
   BUILDS_RUN_ID: '50933866785'
   BUILDS_ARTIFACTS: '30'
-  BUILD_TARGETS: audiocpp_cli audiocpp_server audiocpp_gguf
+  ARM64_RUN_ID: '50966091770'
 
 jobs:
-  macos-arm64:
-    name: macOS arm64 (built on Intel)
-    runs-on: macos-26-intel
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          ref: ${{ env.SOURCE_SHA }}
-      - name: Configure
-        run: |
-          # release.yml's options, plus the target architecture. No native CPU flags: the host is not the target.
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 \
-            -DENGINE_ENABLE_NATIVE_CPU=OFF \
-            -DCMAKE_INSTALL_RPATH='@loader_path' -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
-            -DENGINE_ENABLE_CUDA=OFF -DENGINE_ENABLE_VULKAN=OFF \
-            -DAUDIOCPP_VERSION=$VERSION \
-            -DGGML_METAL=ON \
-            -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
-            -DENGINE_ENABLE_OPENMP=OFF -DGGML_OPENMP=OFF \
-            -DAUDIOCPP_DEPLOYMENT_BUILD=ON -DAUDIOCPP_BUILD_NATIVE_MODEL_MANAGER=ON \
-            -DENGINE_ENABLE_LLAMAFILE=ON -DENGINE_ENABLE_CUDA_GRAPHS=ON
-      - name: Build
-        run: cmake --build build --config Release --parallel "$(sysctl -n hw.logicalcpu)" --target $BUILD_TARGETS
-      - name: Stage bundle
-        run: |
-          cp LICENSE build/bin/
-          cp -r tools build/bin/tools
-          cp -r model_specs build/bin/model_specs
-      - name: Check the binaries are signed arm64 with no libraries of the build machine
-        run: |
-          set -euo pipefail
-          for target in $BUILD_TARGETS; do test -f "build/bin/$target"; done
-          for f in $(find build/bin -maxdepth 1 -type f \( -name 'audiocpp_*' -o -name '*.dylib' \)); do
-            echo "== $f: $(lipo -archs "$f")"
-            test "$(lipo -archs "$f")" = arm64
-            codesign --verify --verbose "$f"
-            otool -L "$f"
-            if otool -L "$f" | tail -n +2 | grep -E '/usr/local|/opt/homebrew|/Users/'; then
-              echo "::error::$f needs a library of the build machine"; exit 1
-            fi
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: audio-${{ env.TAG }}-bin-macos-arm64-metal
-          path: build/bin/*
-          if-no-files-found: error
-      - name: Build and stage C API library
-        run: |
-          set -euo pipefail
-          cmake -S . -B build -DAUDIOCPP_BUILD_C_API=ON
-          cmake --build build --parallel "$(sysctl -n hw.logicalcpu)" --target audiocpp
-          mkdir -p dist-lib/libs dist-lib/include
-          cp include/audiocpp.h dist-lib/include/
-          cp LICENSE dist-lib/
-          find build/bin -maxdepth 1 -name '*.dylib' ! -name 'libaudiocpp*' -exec cp -P {} dist-lib/libs/ \;
-          mv build/bin/libaudiocpp* dist-lib/libs/
-          for f in $(find dist-lib/libs -type f -name '*.dylib'); do test "$(lipo -archs "$f")" = arm64; done
-          tar -czf audio-$TAG-lib-macos-arm64-metal.tar.gz -C dist-lib .
-      - uses: actions/upload-artifact@v4
-        with:
-          name: audio-${{ env.TAG }}-lib-macos-arm64-metal
-          path: audio-${{ env.TAG }}-lib-macos-arm64-metal.tar.gz
-          if-no-files-found: error
-
   publish:
-    name: Create release
-    needs: macos-arm64
+    name: Fill the draft release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -101,11 +35,13 @@ jobs:
           pattern: audio-*
           run-id: ${{ env.BUILDS_RUN_ID }}
           github-token: ${{ github.token }}
-      - name: Download macOS arm64 from this run
+      - name: Download macOS arm64 from its cross-build run
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           pattern: audio-*
+          run-id: ${{ env.ARM64_RUN_ID }}
+          github-token: ${{ github.token }}
       # The packing rules of release.yml's "Create release archives".
       - name: Create release archives
         run: |
@@ -132,12 +68,10 @@ jobs:
           done
           ls -la
           test "$(ls | wc -l)" -eq "$((BUILDS_ARTIFACTS + 2))"
-      - name: Create release
+      # The owner creates the draft and publishes it: this token may not create a release on a commit that changes
+      # workflow files (HTTP 403).
+      - name: Upload the archives to the draft release
         run: |
-          {
-            echo "Built from $SOURCE_SHA (dpc-local-v2)."
-            echo
-            echo "The macOS arm64 files were cross-built on an Intel runner and have not been run on an Apple Silicon Mac."
-          } > notes.md
-          gh release create "$TAG" release-assets/*.zip release-assets/*.tar.gz \
-            --target "$SOURCE_SHA" --title "$TAG" --notes-file notes.md --repo "$GITHUB_REPOSITORY"
+          set -euo pipefail
+          (cd release-assets && sha256sum *) | tee SHA256SUMS
+          gh release upload "$TAG" release-assets/*.zip release-assets/*.tar.gz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
