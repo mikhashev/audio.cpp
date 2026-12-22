@@ -136,7 +136,8 @@ jobs:
         include:
           - build: 'arm64'
             arch: 'arm64'
-            os: macos-26
+            # macos-26 arm64 runners are scarce (capacity notices, jobs never acquired); macos-15 is arm64 too.
+            os: macos-15
             backend: metal
           - build: 'x64'
             arch: 'x64'
