@@ -961,7 +961,8 @@ jobs:
   hip:
     name: HIP test binaries (best-effort)
     needs: [check-release, get-version]
-    if: ${{ needs.check-release.outputs.should_release == 'true' }}
+    # The HIP runners are upstream's self-hosted machines; a fork has none, and a job queued for them never ends.
+    if: ${{ needs.check-release.outputs.should_release == 'true' && github.repository == '0xShug0/audio.cpp' }}
     permissions:
       contents: read
       actions: read
